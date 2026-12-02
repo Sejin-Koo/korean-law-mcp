@@ -359,16 +359,27 @@ const TOOLS = [
         if (!name) return `${mst ? `MST ${mst}` : `법령ID ${id}`}에 해당하는 법령을 찾지 못했습니다. search_law로 법령명을 확인해 query로 주세요.`;
         a = Object.assign({}, a, { query: String(name).trim() });
       }
-      const data = await drf("lawSearch.do", { target: "eflaw", query: a.query, display: Math.min(a.display || 20, 100), sort: "efdes" });
-      const root = data.LawSearch || {};
-      const all = arr(root.law);
+      // nw(1 연혁·2 시행예정·3 현행)를 주지 않으면 현행(·시행예정)판만 와서 '연혁' 조회가 되지 않았다 — 2026-12-02 답변 비교 31절:
+      // 하도급법 연혁이 '총 2건'(법률+시행령)에 현행 1줄만 나와 최근 2년 개정을 이 도구로 볼 수 없었음. 판 목록을 모두 받도록 nw를 명시한다.
+      const disp = Math.min(a.display || 20, 100);
+      let data = await drf("lawSearch.do", { target: "eflaw", query: a.query, nw: "1,2,3", display: disp, sort: "efdes" });
+      let root = data.LawSearch || {};
+      let all = arr(root.law);
+      let fallbackNote = "";
+      if (!all.length) {
+        data = await drf("lawSearch.do", { target: "eflaw", query: a.query, display: disp, sort: "efdes" });
+        root = data.LawSearch || {};
+        all = arr(root.law);
+        if (all.length) fallbackNote = "※ 연혁판 포함 조회가 0건이라 현행·시행예정판만 표시합니다(과거 개정판은 빠져 있을 수 있음).\n";
+      }
       const exact = all.filter((x) => x["법령명한글"] === a.query.trim());
       const list = exact.length ? exact : all;
       if (!list.length) return `"${a.query}"의 연혁을 찾지 못했습니다.`;
       const lines = list.map((x) =>
         `${statusLabel(x["시행일자"], x["현행연혁코드"])} 시행 ${fmtDate(x["시행일자"])} | 공포 ${fmtDate(x["공포일자"])} (${x["제개정구분명"]}, 공포번호 ${x["공포번호"]}) | MST ${x["법령일련번호"]} | ${x["법령명한글"]}`
       );
-      return `총 ${root.totalCnt}건 (조회기준일 ${fmtDate(todayKST())}, 시행일 내림차순)\n\n` + lines.join("\n");
+      const more = Number(root.totalCnt) > all.length ? ` — 검색 전체 ${root.totalCnt}건 중 앞 ${all.length}건만 받음(display를 늘려 다시 조회)` : "";
+      return fallbackNote + `${exact.length ? `"${a.query.trim()}" ` : ""}${list.length}개 판 (조회기준일 ${fmtDate(todayKST())}, 시행일 내림차순${more})\n\n` + lines.join("\n");
     },
   },
   {

@@ -372,7 +372,16 @@ const TOOLS = [
         all = arr(root.law);
         if (all.length) fallbackNote = "※ 연혁판 포함 조회가 0건이라 현행·시행예정판만 표시합니다(과거 개정판은 빠져 있을 수 있음).\n";
       }
-      const exact = all.filter((x) => x["법령명한글"] === a.query.trim());
+      let exact = all.filter((x) => x["법령명한글"] === a.query.trim());
+      // 이름 검색은 시행령·시행규칙 등 같은 이름이 들어간 다른 법령의 판까지 섞여 display 안에서 이 법령 판이 밀려난다
+      // (하도급법: 검색 전체 144건 중 앞 15건에 이 법률 9개 판). 법령ID를 알면 그 ID로 다시 받아 이 법령 판만 센다.
+      const lid = exact.length ? exact[0]["법령ID"] : "";
+      if (lid && !fallbackNote) {
+        const byId = await drf("lawSearch.do", { target: "eflaw", LID: String(lid), nw: "1,2,3", display: disp, sort: "efdes" });
+        const r2 = byId.LawSearch || {};
+        const l2 = arr(r2.law).filter((x) => String(x["법령ID"]) === String(lid));
+        if (l2.length) { exact = l2; root = r2; all = arr(r2.law); }
+      }
       const list = exact.length ? exact : all;
       if (!list.length) return `"${a.query}"의 연혁을 찾지 못했습니다.`;
       const lines = list.map((x) =>

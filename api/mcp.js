@@ -482,6 +482,21 @@ const TOOLS = [
         }
       };
       Object.keys(svc).filter((k) => k.includes("부칙")).forEach((k) => walkAd(svc[k], {}));
+      // 실제 응답: 부칙공포일자·부칙공포번호가 쉼표로 이어지고 부칙내용에 모든 부칙이 이어 붙어 온다 → '부칙 〈제N호, YYYY. M. D.〉' 머리로 나눈다.
+      {
+        const mk = /부칙\s*〈\s*(?:(제?\s*[\d-]+\s*호)\s*,?\s*)?(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*〉/g;
+        const split = [];
+        for (const d of addenda) {
+          const t = d.text; const heads = [...t.matchAll(mk)];
+          if (heads.length < 2 && !String(d.date || "").includes(",")) { split.push(d); continue; }
+          if (!heads.length) { split.push({ ...d, date: undefined, no: undefined }); continue; }
+          heads.forEach((h, i) => {
+            const end = i + 1 < heads.length ? heads[i + 1].index : t.length;
+            split.push({ date: h[2] + h[3].padStart(2, "0") + h[4].padStart(2, "0"), no: h[1] ? h[1].replace(/[제호\s]/g, "") : undefined, text: t.slice(h.index, end).trim() });
+          });
+        }
+        addenda.splice(0, addenda.length, ...split);
+      }
       const adQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^부칙\s*(.*)$/) : null;
       if (adQ) {
         if (!addenda.length) throw new Error(`이 행정규칙 응답에 부칙 항목이 없습니다(응답 항목: ${Object.keys(svc).join(", ")}). 부칙은 국가법령정보센터 행정규칙 화면(admRulInfoR.do?admRulSeq=${id})에서 확인하세요.`);

@@ -462,6 +462,7 @@ const TOOLS = [
       const normJo = (j) => String(j).replace(/\s+/g, "").replace(/^제/, "").replace(/조(?=의|$)/, "").replace(/조$/, "");
       // 부칙: 응답의 '부칙'이 붙은 항목을 모은다(문자열 또는 {부칙공포일자, 부칙공포번호, 부칙내용}).
       const addenda = [];
+      let adNote = "";
       const walkAd = (x, meta) => {
         if (x === undefined || x === null) return;
         if (typeof x === "string") {
@@ -486,6 +487,8 @@ const TOOLS = [
       {
         const mk = /부칙\s*(?:\([^()]{0,120}\)\s*)?〈\s*(?:(제?\s*[\d-]+\s*호)\s*,?\s*)?(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*〉/g;
         const split = [];
+        const listed = new Set();
+        for (const d of addenda) String(d.no || "").split(",").map((x) => x.replace(/[제호\s]/g, "")).filter((x) => /\d/.test(x)).forEach((x) => listed.add(x));
         for (const d of addenda) {
           const t = d.text; const heads = [...t.matchAll(mk)];
           if (heads.length < 2 && !String(d.date || "").includes(",")) { split.push(d); continue; }
@@ -500,6 +503,9 @@ const TOOLS = [
         const uniq = split.filter((d) => { const k = (d.no || "") + "|" + (d.date || "") + "|" + d.text.replace(/\s+/g, ""); if (seen.has(k)) return false; seen.add(k); return true; });
         uniq.sort((x, y) => String(x.date || "").localeCompare(String(y.date || "")));
         addenda.splice(0, addenda.length, ...uniq);
+        const parsedNos = new Set(uniq.map((d) => d.no).filter(Boolean));
+        const onlyListed = [...listed].filter((x) => !parsedNos.has(x));
+        if (listed.size > 1 && onlyListed.length) adNote = `\n[주의] 응답의 부칙 발령번호 목록은 ${listed.size}건인데 본문에서 나눈 부칙에는 ${onlyListed.map((x) => "제" + x + "호").join(", ")}가 없습니다(원문 본문에 빠졌거나 다른 번호로 적힘). 그 부칙은 국가법령정보센터 행정규칙 화면에서 확인하세요.`;
       }
       const adQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^부칙\s*(.*)$/) : null;
       if (adQ) {
@@ -510,9 +516,9 @@ const TOOLS = [
         const label = (d) => `부칙${d.date ? " <" + fmtDate(d.date) + (d.no ? ", 제" + d.no + "호" : "") + ">" : ""}`;
         let pick = addenda;
         if (key) pick = addenda.filter((d) => (d.date && norm(d.date).startsWith(key)) || (d.no && norm(d.no) === key));
-        if (!pick.length) throw new Error(`'${adQ[1]}'에 맞는 부칙이 없습니다. 있는 부칙: ${addenda.map(label).join(" / ").slice(0, 1500)}`);
+        if (!pick.length) throw new Error(`'${adQ[1]}'에 맞는 부칙이 없습니다. 있는 부칙: ${addenda.map(label).join(" / ").slice(0, 1500)}${adNote}`);
         const shown = key ? pick : pick.slice(-3);
-        return clip(out + (key ? "" : `[부칙 ${addenda.length}건 중 최근 ${shown.length}건 — 특정 부칙은 jo='부칙 2026.11.3'처럼 공포일 또는 발령번호]\n\n`) + shown.map((d) => label(d) + "\n" + d.text).join("\n\n") + (key ? "" : `\n\n[전체 부칙 목록]\n` + addenda.map(label).join("\n")));
+        return clip(out + (key ? "" : `[부칙 ${addenda.length}건 중 최근 ${shown.length}건 — 특정 부칙은 jo='부칙 2026.11.3'처럼 공포일 또는 발령번호]\n\n`) + shown.map((d) => label(d) + "\n" + d.text).join("\n\n") + (key ? "" : `\n\n[전체 부칙 목록]\n` + addenda.map(label).join("\n")) + adNote);
       }
       if (a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
         const want = String(a.jo).split(/[,，]/).map(normJo).filter(Boolean);

@@ -441,7 +441,22 @@ const TOOLS = [
         `소관 ${basic["소관부처명"] || ""} | 발령 ${fmtDate(basic["발령일자"])} (발령번호 ${basic["발령번호"] || ""}) | 시행 ${fmtDate(basic["시행일자"])}\n\n`;
       const artRoot = svc["조문"] || {};
       const arts = arr(artRoot["조문단위"] || artRoot["조"] || svc["조문내용"]);
-      const texts = arts.map((u) => (typeof u === "string" ? strip(u) : strip(u["조문내용"] || JSON.stringify(u))));
+      const rawTexts = arts.map((u) => (typeof u === "string" ? strip(u) : strip(u["조문내용"] || JSON.stringify(u))));
+      // 법제처 응답은 고시 본문 전체가 한 덩어리(조문이 이어 붙음)로 오기도 한다 → 조문 머리 "제5-18조(" 위치로 나눈다.
+      // 본문 속 인용("제3조(…)에 따른")을 머리로 오인하지 않게, 번호가 앞 머리보다 커지는 것만 머리로 본다.
+      const numOf = (k) => k.split(/[-의]/).map(Number);
+      const geq = (x, y) => { for (let i = 0; i < Math.max(x.length, y.length); i++) { const a1 = x[i] || 0, b1 = y[i] || 0; if (a1 !== b1) return a1 > b1; } return false; };
+      const splitArts = (t) => {
+        const re = /제(\d+(?:-\d+)*)조(?:의(\d+))?\(/g;
+        const cuts = []; let prev = null, m;
+        while ((m = re.exec(t))) { const k = m[1] + (m[2] ? "의" + m[2] : ""); if (!prev || geq(numOf(k), numOf(prev))) { cuts.push(m.index); prev = k; } }
+        if (cuts.length < 2) return [t];
+        const out2 = [];
+        if (cuts[0] > 0) out2.push(t.slice(0, cuts[0]));
+        cuts.forEach((c, i) => out2.push(t.slice(c, cuts[i + 1] ?? t.length)));
+        return out2;
+      };
+      const texts = rawTexts.flatMap(splitArts);
       // 조문 머리 번호: "제5-18조(…)", "제10조의2(…)" → "5-18", "10의2"
       const joKey = (t) => { const m = String(t).replace(/\s+/g, "").match(/^제(\d+(?:-\d+)*)조(?:의(\d+))?/); return m ? m[1] + (m[2] ? "의" + m[2] : "") : null; };
       const normJo = (j) => String(j).replace(/\s+/g, "").replace(/^제/, "").replace(/조(?=의|$)/, "").replace(/조$/, "");
@@ -454,7 +469,7 @@ const TOOLS = [
         }
         return clip(out + hit.join("\n\n"));
       }
-      if (texts.length) out += texts.join("\n\n");
+      if (rawTexts.length) out += rawTexts.join("\n\n");
       const annexes = arr((svc["별표"] || {})["별표단위"]);
       if (annexes.length) {
         out += `\n\n[별표·서식 ${annexes.length}건]\n` + annexes.map((b) =>

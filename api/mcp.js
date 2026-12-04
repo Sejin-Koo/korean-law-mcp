@@ -418,11 +418,13 @@ const TOOLS = [
   },
   {
     name: "get_admin_rule",
-    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패).",
+    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패). 긴 고시는 응답 상한을 넘으므로 jo(조문 번호, 예: '제5-18조')로 그 조문만 받거나 start로 이어 읽는다. 상한을 넘으면 응답 끝에 잘린 뒤쪽 조문 목록과 다음 start 값이 붙는다.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "행정규칙일련번호 (13자리, 예: 2000000022226)" },
+        jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19')" },
+        start: { type: "integer", description: "본문을 이 글자 위치부터 반환(긴 고시 이어 읽기 — 앞 응답 끝의 '다음 start' 값)" },
       },
       required: ["id"],
     },
@@ -439,9 +441,20 @@ const TOOLS = [
         `소관 ${basic["소관부처명"] || ""} | 발령 ${fmtDate(basic["발령일자"])} (발령번호 ${basic["발령번호"] || ""}) | 시행 ${fmtDate(basic["시행일자"])}\n\n`;
       const artRoot = svc["조문"] || {};
       const arts = arr(artRoot["조문단위"] || artRoot["조"] || svc["조문내용"]);
-      if (arts.length) {
-        out += arts.map((u) => (typeof u === "string" ? strip(u) : strip(u["조문내용"] || JSON.stringify(u)))).join("\n\n");
+      const texts = arts.map((u) => (typeof u === "string" ? strip(u) : strip(u["조문내용"] || JSON.stringify(u))));
+      // 조문 머리 번호: "제5-18조(…)", "제10조의2(…)" → "5-18", "10의2"
+      const joKey = (t) => { const m = String(t).replace(/\s+/g, "").match(/^제(\d+(?:-\d+)*)조(?:의(\d+))?/); return m ? m[1] + (m[2] ? "의" + m[2] : "") : null; };
+      const normJo = (j) => String(j).replace(/\s+/g, "").replace(/^제/, "").replace(/조(?=의|$)/, "").replace(/조$/, "");
+      if (a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
+        const want = String(a.jo).split(/[,，]/).map(normJo).filter(Boolean);
+        const hit = texts.filter((t) => want.includes(joKey(t)));
+        if (!hit.length) {
+          const keys = texts.map(joKey).filter(Boolean);
+          throw new Error(`조문 ${want.map((w) => "제" + w + "조").join(", ")}을(를) 이 행정규칙에서 찾지 못했습니다. 있는 조문 번호 예: ${keys.slice(0, 8).join(", ")} … ${keys.slice(-5).join(", ")} (총 ${keys.length}개). jo 없이 start로 이어 읽을 수도 있습니다.`);
+        }
+        return clip(out + hit.join("\n\n"));
       }
+      if (texts.length) out += texts.join("\n\n");
       const annexes = arr((svc["별표"] || {})["별표단위"]);
       if (annexes.length) {
         out += `\n\n[별표·서식 ${annexes.length}건]\n` + annexes.map((b) =>
@@ -449,7 +462,21 @@ const TOOLS = [
           (b["별표서식파일링크"] ? ` | 파일: https://www.law.go.kr${b["별표서식파일링크"]}` : "")
         ).join("\n");
       }
-      return clip(out);
+      // 긴 고시: 상한에서 그냥 자르지 말고 위치(start)·잘린 뒤쪽 조문 목록을 알린다(2026-12-04 — 증권의 발행 및 공시 등에 관한 규정 제5-18조가 잘려 할인율 적용배제 조항을 못 봄).
+      const start = Math.max(0, Number.isFinite(+a.start) ? Math.floor(+a.start) : 0);
+      const total = out.length;
+      if (start === 0 && total <= MAX_OUT) return out;
+      const room = MAX_OUT - 3000;
+      const end = Math.min(total, start + room);
+      let body = (start ? `[${start}자부터]\n` : "") + out.slice(start, end);
+      if (end < total) {
+        let pos = 0;
+        const later = [];
+        for (const t of texts) { const i = out.indexOf(t, pos); if (i >= 0) { pos = i; if (i >= end) { const k = joKey(t); const h = String(t).slice(0, 40).split("(")[1]; if (k) later.push(`제${k.includes("의") ? k.replace("의", "조의") : k + "조"}${h ? "(" + h.split(")")[0] + ")" : ""} @${i}`); } } }
+        body += `\n\n…(출력 상한으로 ${end}자에서 끊음, 전체 ${total}자. 다음 start=${end}. 특정 조문만 보려면 jo='제5-18조'처럼 조문 번호를 넣으세요)`;
+        if (later.length) body += `\n[끊긴 뒤쪽 조문 ${later.length}개 — 번호 @시작 위치]\n` + later.join("\n").slice(0, 2900);
+      }
+      return body;
     },
   },
   {

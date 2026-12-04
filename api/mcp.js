@@ -423,7 +423,7 @@ const TOOLS = [
       type: "object",
       properties: {
         id: { type: "string", description: "행정규칙일련번호 (13자리, 예: 2000000022226)" },
-        jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19')" },
+        jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19'). '부칙'이면 최근 부칙 3건과 전체 부칙 목록, '부칙 2026.11.3'(공포일)·'부칙 2026-48'(발령번호)이면 그 부칙만" },
         start: { type: "integer", description: "본문을 이 글자 위치부터 반환(긴 고시 이어 읽기 — 앞 응답 끝의 '다음 start' 값)" },
       },
       required: ["id"],
@@ -460,6 +460,41 @@ const TOOLS = [
       // 조문 머리 번호: "제5-18조(…)", "제10조의2(…)" → "5-18", "10의2"
       const joKey = (t) => { const m = String(t).replace(/\s+/g, "").match(/^제(\d+(?:-\d+)*)조(?:의(\d+))?/); return m ? m[1] + (m[2] ? "의" + m[2] : "") : null; };
       const normJo = (j) => String(j).replace(/\s+/g, "").replace(/^제/, "").replace(/조(?=의|$)/, "").replace(/조$/, "");
+      // 부칙: 응답의 '부칙'이 붙은 항목을 모은다(문자열 또는 {부칙공포일자, 부칙공포번호, 부칙내용}).
+      const addenda = [];
+      const walkAd = (x, meta) => {
+        if (x === undefined || x === null) return;
+        if (typeof x === "string") {
+          const dm = x.match(/<\s*(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})/);
+          const t = strip(x.replace(/<([^<>]*\d{4}\.[^<>]*)>/g, "〈$1〉")).trim();
+          if (t) addenda.push({ ...meta, date: meta.date || (dm ? dm[1] + dm[2].padStart(2, "0") + dm[3].padStart(2, "0") : undefined), text: t });
+          return;
+        }
+        if (Array.isArray(x)) { x.forEach((y) => walkAd(y, meta)); return; }
+        if (typeof x === "object") {
+          if ("부칙내용" in x) {
+            const body = Array.isArray(x["부칙내용"]) ? x["부칙내용"].map((y) => (typeof y === "string" ? y : JSON.stringify(y))).join("\n") : String(x["부칙내용"] ?? "");
+            const t = strip(body.replace(/<([^<>]*\d{4}\.[^<>]*)>/g, "〈$1〉")).trim();
+            if (t) addenda.push({ date: x["부칙공포일자"] || meta.date, no: x["부칙공포번호"] || meta.no, text: t });
+            return;
+          }
+          Object.entries(x).forEach(([k, v]) => { if (!/공포일자|공포번호/.test(k)) walkAd(v, meta); });
+        }
+      };
+      Object.keys(svc).filter((k) => k.includes("부칙")).forEach((k) => walkAd(svc[k], {}));
+      const adQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^부칙\s*(.*)$/) : null;
+      if (adQ) {
+        if (!addenda.length) throw new Error(`이 행정규칙 응답에 부칙 항목이 없습니다(응답 항목: ${Object.keys(svc).join(", ")}). 부칙은 국가법령정보센터 행정규칙 화면(admRulInfoR.do?admRulSeq=${id})에서 확인하세요.`);
+        const qd = adQ[1].match(/^(\d{4})\D+(\d{1,2})\D+(\d{1,2})\D*$/);
+        const key = qd ? qd[1] + qd[2].padStart(2, "0") + qd[3].padStart(2, "0") : adQ[1].replace(/[^0-9A-Za-z가-힣]/g, "");
+        const norm = (v) => String(v || "").replace(/[^0-9A-Za-z가-힣]/g, "");
+        const label = (d) => `부칙${d.date ? " <" + fmtDate(d.date) + (d.no ? ", 제" + d.no + "호" : "") + ">" : ""}`;
+        let pick = addenda;
+        if (key) pick = addenda.filter((d) => (d.date && norm(d.date).startsWith(key)) || (d.no && norm(d.no) === key));
+        if (!pick.length) throw new Error(`'${adQ[1]}'에 맞는 부칙이 없습니다. 있는 부칙: ${addenda.map(label).join(" / ").slice(0, 1500)}`);
+        const shown = key ? pick : pick.slice(-3);
+        return clip(out + (key ? "" : `[부칙 ${addenda.length}건 중 최근 ${shown.length}건 — 특정 부칙은 jo='부칙 2026.11.3'처럼 공포일 또는 발령번호]\n\n`) + shown.map((d) => label(d) + "\n" + d.text).join("\n\n") + (key ? "" : `\n\n[전체 부칙 목록]\n` + addenda.map(label).join("\n")));
+      }
       if (a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
         const want = String(a.jo).split(/[,，]/).map(normJo).filter(Boolean);
         const hit = texts.filter((t) => want.includes(joKey(t)));
@@ -470,6 +505,7 @@ const TOOLS = [
         return clip(out + hit.join("\n\n"));
       }
       if (rawTexts.length) out += rawTexts.join("\n\n");
+      if (addenda.length) out += `\n\n[부칙 ${addenda.length}건 — 본문은 jo='부칙'(최근 3건) 또는 jo='부칙 공포일'로 조회]`;
       const annexes = arr((svc["별표"] || {})["별표단위"]);
       if (annexes.length) {
         out += `\n\n[별표·서식 ${annexes.length}건]\n` + annexes.map((b) =>

@@ -484,7 +484,7 @@ const TOOLS = [
       Object.keys(svc).filter((k) => k.includes("부칙")).forEach((k) => walkAd(svc[k], {}));
       // 실제 응답: 부칙공포일자·부칙공포번호가 쉼표로 이어지고 부칙내용에 모든 부칙이 이어 붙어 온다 → '부칙 〈제N호, YYYY. M. D.〉' 머리로 나눈다.
       {
-        const mk = /부칙\s*〈\s*(?:(제?\s*[\d-]+\s*호)\s*,?\s*)?(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*〉/g;
+        const mk = /부칙\s*(?:\([^()]{0,120}\)\s*)?〈\s*(?:(제?\s*[\d-]+\s*호)\s*,?\s*)?(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.?\s*〉/g;
         const split = [];
         for (const d of addenda) {
           const t = d.text; const heads = [...t.matchAll(mk)];
@@ -495,7 +495,11 @@ const TOOLS = [
             split.push({ date: h[2] + h[3].padStart(2, "0") + h[4].padStart(2, "0"), no: h[1] ? h[1].replace(/[제호\s]/g, "") : undefined, text: t.slice(h.index, end).trim() });
           });
         }
-        addenda.splice(0, addenda.length, ...split);
+        // 같은 부칙이 원문에 두 번 실린 경우(같은 번호·같은 본문) 한 번만
+        const seen = new Set();
+        const uniq = split.filter((d) => { const k = (d.no || "") + "|" + (d.date || "") + "|" + d.text.replace(/\s+/g, ""); if (seen.has(k)) return false; seen.add(k); return true; });
+        uniq.sort((x, y) => String(x.date || "").localeCompare(String(y.date || "")));
+        addenda.splice(0, addenda.length, ...uniq);
       }
       const adQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^부칙\s*(.*)$/) : null;
       if (adQ) {

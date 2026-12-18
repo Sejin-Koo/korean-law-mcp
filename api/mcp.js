@@ -557,7 +557,7 @@ const TOOLS = [
   },
   {
     name: "search_precedent",
-    description: "법원 판례 검색(대법원·하급심). 사건번호를 알면 case_number로 정확 조회. 키워드는 AND 조건이므로 2~3단어 권장(0건이면 자동으로 완화 재검색). 본문은 결과의 판례일련번호로 get_precedent 호출. court(법원명) 필터는 법제처 API에 넘기지 않고 서버가 사건번호·법원명 양쪽으로 판정해 거르므로, 법원명 필드가 비어 있는 국세법령정보시스템 계열 판례도 누락되지 않는다. 결과는 법원 위계(대법원>고법>그 밖) → 전원합의체 → 선고일 최신 순으로 정렬되고 같은 사건번호는 1건으로 합친다.",
+    description: "법원 판례 검색(대법원·하급심). 사건번호를 알면 case_number로 정확 조회. 키워드는 AND 조건이므로 2~3단어 권장(0건이면 자동으로 완화 재검색, 사건명 검색이 0건이면 판결문 본문 검색까지 자동으로 함). 본문은 결과의 판례일련번호로 get_precedent 호출. court(법원명) 필터는 법제처 API에 넘기지 않고 서버가 사건번호·법원명 양쪽으로 판정해 거르므로, 법원명 필드가 비어 있는 국세법령정보시스템 계열 판례도 누락되지 않는다. 결과는 법원 위계(대법원>고법>그 밖) → 전원합의체 → 선고일 최신 순으로 정렬되고 같은 사건번호는 1건으로 합친다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -581,6 +581,15 @@ const TOOLS = [
         items = arr(root.prec);
       } else {
         ({ root, items, note } = await searchWithRelax("prec", a.query, extra, (r) => r.prec));
+        // 2026-12-19: 사건명 검색이 0건이면 본문 검색(search=2)으로 한 번 더 — '민법 제673조'·'지체상금 감액'처럼 조문·법리
+        // 낱말은 사건명에 거의 안 나와 0건이 되고, 부르는 쪽이 search=2를 모르고 '판례 없음'으로 끝냈다(답변 비교 시험 41).
+        if (items.length === 0 && (!a.search || Number(a.search) === 1)) {
+          const r2 = await searchWithRelax("prec", a.query, { ...extra, search: 2 }, (r) => r.prec);
+          if (r2.items.length) {
+            root = r2.root; items = r2.items;
+            note = `※ 사건명 검색 0건 → 판결문 본문 검색(search=2)으로 다시 찾은 결과입니다. 본문에 낱말이 들어 있을 뿐인 판례가 섞이므로 get_precedent로 판시사항을 확인하고 고르세요.\n\n` + (r2.note || "");
+          }
+        }
       }
       const fetched = items.length;
 
@@ -615,7 +624,7 @@ const TOOLS = [
       if (!shown.length) {
         return a.court
           ? `"${a.court}" 판례를 찾지 못했습니다. (검색 자체는 ${fetched}건이 나왔으나 법원 필터에서 모두 제외됨 — court 없이 다시 조회해 보세요.)`
-          : `판례 검색 결과가 없습니다. (키워드를 2~3단어로 줄이거나 case_number로 조회해 보세요. 그래도 없으면 '관련 판례를 찾지 못함'으로 처리하고 판례를 지어내지 마세요.)`;
+          : `판례 검색 결과가 없습니다${a.case_number ? "" : "(사건명·판결문 본문 검색 모두 0건)"}. (다른 낱말로 바꾸거나 case_number로 조회해 보세요. 그래도 없으면 '관련 판례를 찾지 못함'으로 처리하고 판례를 지어내지 마세요.)`;
       }
       const dupNote = dupCount ? `※ 사건번호가 같은 중복 ${dupCount}건을 합쳤습니다.\n\n` : "";
       const lines = shown.map((x) =>

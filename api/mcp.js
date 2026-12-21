@@ -89,6 +89,32 @@ function strip(s) {
     .replace(/&gt;/g, ">");
 }
 
+/** 조문 번호 없는 지침: 붙어 온 항목 머리(Ⅰ. / 1. / 3-1. / 가. / (1)) 앞에서 줄을 나눈다. 날짜(2008. 12. 5.)·인용(제2018-21호)은 나누지 않는다 */
+function breakItems(t) {
+  return String(t)
+    .replace(/\u3000+/g, "\n")
+    .replace(/(?<=\S)\s*(?=[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]\s*\.\s*[가-힣])/g, "\n")
+    .replace(/(?<=[^\s\d(·,~\-제])(?=\d{1,2}(?:-\d{1,2})?\.\s*[가-힣"「‘“])/g, "\n")
+    .replace(/(?<=[.)\]」’”:다함음임])(?=[가나다라마바사아자차카타파하]\.\s*\S)/g, "\n")
+    .replace(/(?<=[가-힣])(?=가\.\s+\S)/g, "\n")
+    .replace(/(?<=[.)다함음임:])(?=\(\d{1,2}\)\s*[가-힣])/g, "\n")
+    .replace(/\n\s*\n+/g, "\n");
+}
+/** 줄 목록을 'Ⅲ. 큰 항목 > 21. 항목'별 묶음으로 — 목차·항목 조회(jo)·낱말 찾기(find)의 제목에 쓴다 */
+function itemSections(lines) {
+  const out = []; let big = "", cur = null;
+  const title = (l) => l.replace(/\s+/g, " ").trim().slice(0, 60);
+  for (const l of lines) {
+    const t = l.trim();
+    if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]\s*\./.test(t)) { big = title(t); cur = { no: t[0], path: big, lines: [l] }; out.push(cur); continue; }
+    const m = t.match(/^(\d{1,2}(?:-\d{1,2})?)\.\s*[^\d\s]/);
+    if (m) { cur = { no: m[1], path: (big ? big.slice(0, 24) + " > " : "") + title(t), lines: [l] }; out.push(cur); continue; }
+    if (!cur) { cur = { no: "", path: "(머리말)", lines: [] }; out.push(cur); }
+    cur.lines.push(l);
+  }
+  return out;
+}
+
 /** 조번호 입력("제10조의2", "10의2", "10", "001002") → JO 6자리 */
 function normalizeJo(jo) {
   if (jo === undefined || jo === null || jo === "") return undefined;
@@ -393,21 +419,31 @@ const TOOLS = [
   },
   {
     name: "search_admin_rule",
-    description: "행정규칙(고시·훈령·예규·지침) 검색. 법률이 아닌 규범(예: 중소기업회계기준 고시)은 search_law가 아니라 이 도구를 사용. 본문은 결과의 '행정규칙일련번호'로 get_admin_rule 호출.",
+    description: "행정규칙(고시·훈령·예규·지침) 검색. 법률이 아닌 규범(예: 중소기업회계기준 고시)은 search_law가 아니라 이 도구를 사용. 본문은 결과의 '행정규칙일련번호'로 get_admin_rule 호출. 기본은 현행 판만 나온다 — 지난 시점에 적용되던 옛 판은 history=true로 찾는다.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "검색어" },
         display: { type: "integer", description: "결과 수 (기본 10)" },
+        history: { type: "boolean", description: "true면 현행이 아닌 옛 판(연혁)의 일련번호를 발령일 최신순으로 준다. 옛 위반·거래에 그 당시 고시를 적용해야 할 때(부칙의 경과조치 등) 쓴다" },
       },
       required: ["query"],
     },
     handler: async (a) => {
       const { items, root, note, rerankNote } = await nameSearch({
-        target: "admrul", query: a.query, display: a.display,
+        target: "admrul", query: a.query, display: a.history ? 100 : a.display,
+        extra: a.history ? { nw: "2" } : {},
         fields: ["행정규칙명"], label: "행정규칙", listPath: (r) => r.admrul,
       });
-      if (!items.length) return `"${a.query}" 행정규칙 검색 결과가 없습니다.`;
+      if (!items.length) return `"${a.query}" 행정규칙 ${a.history ? "연혁(옛 판) " : ""}검색 결과가 없습니다.`;
+      if (a.history) {
+        // 이름이 검색어와 같은 등급끼리 묶어 발령일 최신순으로(어느 판이 그 시점에 시행 중이었는지 바로 보이게)
+        const ranked = items.map((x) => ({ x, r: Math.floor(nameMatchRank(x, a.query, ["행정규칙명"]) / 10) }))
+          .sort((p, q) => p.r - q.r || String(p.x["행정규칙명"]).localeCompare(String(q.x["행정규칙명"])) || dateKey(q.x["발령일자"]) - dateKey(p.x["발령일자"])).map((e) => e.x);
+        const cut = ranked.slice(0, Math.min(a.display || 30, 100));
+        return note + `옛 판(연혁) 총 ${root.totalCnt}건 중 ${cut.length}건 — 현행 판은 history 없이 검색\n\n` + cut.map((x) =>
+          `${x["행정규칙명"]} (${x["행정규칙종류"] || ""}) | 행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 발령 ${fmtDate(x["발령일자"])}${x["발령번호"] ? " 제" + x["발령번호"] + "호" : ""} | 시행 ${fmtDate(x["시행일자"])} | ${x["현행연혁구분"] || ""}`).join("\n");
+      }
       const lines = items.map((x) =>
         `${x["행정규칙명"]} (${x["행정규칙종류"] || ""})\n` +
         `  행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 행정규칙ID(본문조회에 사용 금지): ${x["행정규칙ID"] || "-"}\n` +
@@ -418,12 +454,13 @@ const TOOLS = [
   },
   {
     name: "get_admin_rule",
-    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패). 긴 고시는 응답 상한을 넘으므로 jo(조문 번호, 예: '제5-18조')로 그 조문만 받거나 start로 이어 읽는다. 상한을 넘으면 응답 끝에 잘린 뒤쪽 조문 목록과 다음 start 값이 붙는다.",
+    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패). 질문의 핵심어가 있는 대목은 find(예: '지급기한,면제')로 바로 찾는다 — 긴 지침·고시를 받았으면 질문마다 find로 다시 확인한다. 긴 고시는 응답 상한을 넘으므로 jo(조문 번호, 예: '제5-18조')로 그 조문만 받거나 start로 이어 읽는다. 조문 번호(제N조)가 없는 지침은 맨 앞에 목차가 붙고, jo에 항목 번호(예: '21')를 넣으면 그 항목을 준다. 상한을 넘으면 응답 끝에 잘린 뒤쪽 조문 목록과 다음 start 값이 붙는다.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "행정규칙일련번호 (13자리, 예: 2000000022226)" },
         jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19'). '부칙'이면 최근 부칙 3건과 전체 부칙 목록, '부칙 2026.11.3'(공포일)·'부칙 2026-48'(발령번호)이면 그 부칙만" },
+        find: { type: "string", description: "본문·부칙에서 찾을 낱말. 쉼표로 여러 개('지급기한,면제,예외') — 낱말마다 그 말이 든 조문·항목을 제목과 함께 준다. 띄어쓰기는 무시한다" },
         start: { type: "integer", description: "본문을 이 글자 위치부터 반환(긴 고시 이어 읽기 — 앞 응답 끝의 '다음 start' 값)" },
       },
       required: ["id"],
@@ -456,7 +493,12 @@ const TOOLS = [
         cuts.forEach((c, i) => out2.push(t.slice(c, cuts[i + 1] ?? t.length)));
         return out2;
       };
-      const texts = rawTexts.flatMap(splitArts);
+      // 조문 번호(제1조…)가 없는 지침·예규: 법제처가 줄바꿈 없이 한 덩어리로 준다 → 항목 머리(Ⅰ. / 1. / 가. / (1)) 앞에 줄을 나누고 목차를 만든다
+      // (2026-12-22 — 하도급거래공정화지침 2만 7천 자에서 Ⅲ.21.마 '조사 전 자진시정' 조항을 못 봄. jo='21'에는 인용문 속 '제9조·제64조'를 조문 목록이라고 안내했다)
+      const noJo = rawTexts.length > 0 && !rawTexts.some((t) => /제\s*1\s*조(?:의\d+)?\s*\(/.test(t)) && rawTexts.join("").length > 1500;
+      if (noJo) for (let i = 0; i < rawTexts.length; i++) rawTexts[i] = breakItems(rawTexts[i]);
+      const texts = noJo ? rawTexts.flatMap((t) => t.split("\n")).filter((t) => t.trim()) : rawTexts.flatMap(splitArts);
+      const sections = noJo ? itemSections(texts) : [];
       // 조문 머리 번호: "제5-18조(…)", "제10조의2(…)" → "5-18", "10의2"
       const joKey = (t) => { const m = String(t).replace(/\s+/g, "").match(/^제(\d+(?:-\d+)*)조(?:의(\d+))?/); return m ? m[1] + (m[2] ? "의" + m[2] : "") : null; };
       const normJo = (j) => String(j).replace(/\s+/g, "").replace(/^제/, "").replace(/조(?=의|$)/, "").replace(/조$/, "");
@@ -520,6 +562,29 @@ const TOOLS = [
         const shown = key ? pick : pick.slice(-3);
         return clip(out + (key ? "" : `[부칙 ${addenda.length}건 중 최근 ${shown.length}건 — 특정 부칙은 jo='부칙 2026.11.3'처럼 공포일 또는 발령번호]\n\n`) + shown.map((d) => label(d) + "\n" + d.text).join("\n\n") + (key ? "" : `\n\n[전체 부칙 목록]\n` + addenda.map(label).join("\n")) + adNote);
       }
+      if (a.find !== undefined && a.find !== null && String(a.find).trim() !== "") {
+        const words = String(a.find).split(/[,，]/).map((w) => w.trim()).filter(Boolean).slice(0, 10);
+        const units = (noJo ? sections.flatMap((x) => x.lines.map((l) => ({ head: x.path, text: l }))) : texts.map((t) => ({ head: "", text: t })))
+          .concat(addenda.map((d) => ({ head: `부칙 ${d.date ? fmtDate(d.date) : ""}${d.no ? " 제" + d.no + "호" : ""}`.trim(), text: d.text })));
+        const blocks = []; const none = [];
+        for (const w of words) {
+          const re = new RegExp([...w.replace(/\s+/g, "")].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"), "i");
+          const hit = units.filter((u) => re.test(u.text));
+          if (!hit.length) { none.push(w); continue; }
+          blocks.push(`■ '${w}' — ${hit.length}곳${hit.length > 12 ? "(앞 12곳만)" : ""}\n` + hit.slice(0, 12).map((u) => {
+            const at = u.text.search(re), from = Math.max(0, at - 500), to = Math.min(u.text.length, at + 900);
+            return `- ${u.head ? "[" + u.head + "] " : ""}${from > 0 ? "…" + (joKey(u.text) ? `(제${joKey(u.text).replace("의", "조의")}${joKey(u.text).includes("의") ? "" : "조"} 안) ` : "") : ""}${u.text.slice(from, to).trim()}${to < u.text.length ? "…" : ""}`;
+          }).join("\n"));
+        }
+        if (none.length) blocks.push(`※ 이 본문에서 못 찾은 말: ${none.join(", ")} — 규정이 쓰는 다른 표현(예: 이의신청 → 이의를 제기, 폐업 → 사업의 폐지)으로 바꿔 다시 찾으세요. 별표·서식 파일은 이 검색에 들어가지 않습니다.`);
+        return clip(out + blocks.join("\n\n"));
+      }
+      if (noJo && a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
+        const want = String(a.jo).split(/[,，]/).map((j) => j.replace(/\s+/g, "").replace(/^제/, "").replace(/[조항.]+$/, "")).filter(Boolean);
+        const hit = sections.filter((x) => want.includes(x.no));
+        if (!hit.length) throw new Error(`이 행정규칙은 조문 번호(제N조)가 없는 지침 형식입니다. 항목 번호 ${want.join(", ")}을(를) 찾지 못했습니다. 있는 항목: ${sections.map((x) => x.path).join(" / ").slice(0, 1800)}. 낱말로 찾으려면 find를 쓰세요.`);
+        return clip(out + hit.map((x) => `[${x.path}]\n` + x.lines.join("\n")).join("\n\n"));
+      }
       if (a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
         const want = String(a.jo).split(/[,，]/).map(normJo).filter(Boolean);
         const hit = texts.filter((t) => want.includes(joKey(t)));
@@ -529,6 +594,7 @@ const TOOLS = [
         }
         return clip(out + hit.join("\n\n"));
       }
+      if (noJo && sections.length > 3) out += `[목차 — 조문 번호가 없는 지침. 항목만 보려면 jo='항목 번호', 낱말로 찾으려면 find]\n` + sections.map((x) => x.path).join("\n").slice(0, 4000) + "\n\n";
       if (rawTexts.length) out += rawTexts.join("\n\n");
       if (addenda.length) out += `\n\n[부칙 ${addenda.length}건 — 본문은 jo='부칙'(최근 3건) 또는 jo='부칙 공포일'로 조회]`;
       const annexes = arr((svc["별표"] || {})["별표단위"]);

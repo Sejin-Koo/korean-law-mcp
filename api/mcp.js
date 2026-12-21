@@ -127,6 +127,28 @@ function normalizeJo(jo) {
   return main + sub;
 }
 
+/**
+ * jo='별표 2' — 그 시행일 버전에 실린 별표를 준다.
+ * 전에는 normalizeJo가 숫자만 읽어 '별표 2'에 제2조 본문을 오류 없이 돌려줬다(2026-12-22 실측). 옛 판 별표는 search_annex(현행 기준)로는 못 찾는다.
+ */
+function renderAnnex(law, q, efYd) {
+  const units = arr((law["별표"] || {})["별표단위"]);
+  const nm = (b) => { const n = Number(b["별표번호"]) || 0, g = Number(b["별표가지번호"]) || 0; return `${b["별표구분"] || "별표"}${n ? " " + n : ""}${g ? "의" + g : ""}`; };
+  const title = (b) => `${nm(b)} ${strip(b["별표제목"] || "").trim()}`;
+  if (!units.length) return "(이 시행일 버전의 응답에 별표가 없습니다. search_annex로 별표를 찾으세요)";
+  const kind = q[1] === "별표" ? (b) => /별표/.test(b["별표구분"] || "별표") : (b) => !/별표/.test(b["별표구분"] || "별표");
+  const hit = units.filter((b) => kind(b) && (q[2] === undefined || (Number(b["별표번호"]) === Number(q[2]) && (Number(b["별표가지번호"]) || 0) === Number(q[3] || 0))));
+  if (!hit.length || (q[2] === undefined && hit.length > 1))
+    return `${hit.length ? "번호를 붙여 다시 부르세요(예: jo='별표 2')." : `${q[0].trim()}이(가) 이 시행일 버전에 없습니다.`} 실린 별표·서식 ${units.length}건:\n` + units.map((b) => "- " + title(b)).join("\n");
+  const flat = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x.flatMap(flat) : typeof x === "object" ? Object.values(x).flatMap(flat) : [String(x)]);
+  return hit.map((b) => {
+    const body = strip(flat(b["별표내용"]).join("\n")).trim();
+    const link = b["별표서식파일링크"] || b["별표서식PDF파일링크"];
+    return `[${title(b)}]${b["별표시행일자"] ? ` (별표 시행 ${fmtDate(b["별표시행일자"])})` : ""}\n` + (body || "(본문 글이 응답에 없음 — 아래 파일을 여세요)") +
+      (link ? `\n\n파일(표·그림이 있으면 이 파일로 확인): ${/^http/.test(link) ? link : "https://www.law.go.kr" + link}` : "");
+  }).join("\n\n");
+}
+
 /** 0건이면 앞 2개 토큰으로 완화 재검색하는 공용 로직 */
 async function searchWithRelax(target, query, extra, listPath) {
   let data = await drf("lawSearch.do", { target, query, ...extra });
@@ -317,7 +339,7 @@ const TOOLS = [
   },
   {
     name: "get_law_text",
-    description: "법령 조문 원문 조회. mst(권장, search_law의 MST) 또는 law_id로 조회. jo에 조번호를 주면 해당 조문만, 생략하면 조문 목차를 반환. jo='부칙'(또는 '부칙 <공포번호|공포일>')이면 부칙(시행일·경과조치)을 반환. 본문은 시행일법령 기준이라 먼저 공포됐지만 시행이 늦은 판이 현행일 때도 그 사이 신설·개정 조문이 반영된다. 현행/연혁/시행예정을 연혁 목록으로 판정해 표기하고, 연혁 버전이면 현행 MST를 함께 안내.",
+    description: "법령 조문 원문 조회. mst(권장, search_law의 MST) 또는 law_id로 조회. jo에 조번호를 주면 해당 조문만, 생략하면 조문 목차를 반환. jo='별표 2'면 그 시행일 버전의 별표 본문과 파일 주소(옛 판 별표도 이렇게 본다). jo='부칙'(또는 '부칙 <공포번호|공포일>')이면 부칙(시행일·경과조치)을 반환. 본문은 시행일법령 기준이라 먼저 공포됐지만 시행이 늦은 판이 현행일 때도 그 사이 신설·개정 조문이 반영된다. 현행/연혁/시행예정을 연혁 목록으로 판정해 표기하고, 연혁 버전이면 현행 MST를 함께 안내.",
     inputSchema: {
       type: "object",
       properties: {
@@ -330,7 +352,8 @@ const TOOLS = [
     handler: async (a) => {
       if (!a.mst && !a.law_id) throw new Error("mst 또는 law_id 중 하나는 필수입니다. search_law로 먼저 MST를 확인하세요.");
       const addenda = parseAddendaQuery(a.jo);
-      const jo = addenda ? undefined : normalizeJo(a.jo);
+      const annexQ = addenda ? null : String(a.jo ?? "").trim().match(/^\[?\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?\s*호?\s*(?:의\s*(\d+))?/);
+      const jo = addenda || annexQ ? undefined : normalizeJo(a.jo);
       const { law, source, label, note } = await resolveLawText({ mst: a.mst, lawId: a.law_id, jo });
       const basic = law["기본정보"] || {};
       const efYd = String(basic["시행일자"] || basic["조문별시행일자"] || "").replace(/[^0-9]/g, "");
@@ -344,6 +367,7 @@ const TOOLS = [
         (source === "law" ? "\n※ 시행일법령 본문 조회에 실패해 현행법령 API 본문으로 대신 응답했습니다. 나중에 공포된 개정 조문이 빠져 있을 수 있으니 get_law_history로 개정 이력을 함께 확인하세요." : "") +
         "\n\n";
       if (addenda) return clip(head + renderAddenda(law, addenda));
+      if (annexQ) return clip(head + renderAnnex(law, annexQ, efYd));
       const units = arr((law["조문"] || {})["조문단위"]);
       if (!units.length) {
         return head + (jo
@@ -441,7 +465,7 @@ const TOOLS = [
         const ranked = items.map((x) => ({ x, r: Math.floor(nameMatchRank(x, a.query, ["행정규칙명"]) / 10) }))
           .sort((p, q) => p.r - q.r || String(p.x["행정규칙명"]).localeCompare(String(q.x["행정규칙명"])) || dateKey(q.x["발령일자"]) - dateKey(p.x["발령일자"])).map((e) => e.x);
         const cut = ranked.slice(0, Math.min(a.display || 30, 100));
-        return note + `옛 판(연혁) 총 ${root.totalCnt}건 중 ${cut.length}건 — 현행 판은 history 없이 검색\n\n` + cut.map((x) =>
+        return note + `전체 판(현행·옛 판) 총 ${root.totalCnt}건 중 ${cut.length}건, 발령일 최신순\n\n` + cut.map((x) =>
           `${x["행정규칙명"]} (${x["행정규칙종류"] || ""}) | 행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 발령 ${fmtDate(x["발령일자"])}${x["발령번호"] ? " 제" + x["발령번호"] + "호" : ""} | 시행 ${fmtDate(x["시행일자"])} | ${x["현행연혁구분"] || ""}`).join("\n");
       }
       const lines = items.map((x) =>

@@ -74,13 +74,30 @@ function arr(x) {
 }
 
 function clip(s) {
-  s = String(s);
+  s = withImgNote(String(s));
   return s.length > MAX_OUT ? s.slice(0, MAX_OUT) + `\n\n…(출력 상한 ${MAX_OUT}자 초과로 생략됨. display/page 또는 jo 파라미터로 범위를 좁혀 다시 조회하세요)` : s;
 }
+
+/**
+ * 본문 속 그림(산식·표가 그림으로만 실린 자리)의 주소를 남긴다.
+ * 전에는 태그를 지우면서 그림도 말없이 사라져, 공정위 의결서의 관련매출액 표처럼 '다음 <표 71> 기재와 같다' 뒤가 비었다(2026-12-22 실측).
+ * 법제처 본문은 <img src="…flDownload.do?flSeq=N"> 또는 <img id="N"></img> 꼴이다.
+ */
+function imgMark(tag) {
+  const at = (k) => { const m = tag.match(new RegExp(`\\b${k}\\s*=\\s*["']?([^"'\\s>]+)`, "i")); return m ? m[1].replace(/&amp;/g, "&") : ""; };
+  let u = at("src");
+  if (!u && /^\d+$/.test(at("id"))) u = `/LSW/flDownload.do?flSeq=${at("id")}`;
+  if (!u || /^data:/i.test(u)) return " [그림] ";
+  try { u = new URL(u, "https://www.law.go.kr/LSW/").href.replace(/^http:\/\/(www\.)?law\.go\.kr/, "https://www.law.go.kr"); } catch (e) { return " [그림] "; }
+  return ` [그림: ${u}] `;
+}
+const IMG_NOTE = "\n\n★ [그림: 주소]는 원문이 그림으로 실은 표·산식입니다. 그 내용은 이 글에 없으니, 답의 근거면 그 주소를 fetch_page로 읽거나(글자 인식) 주소 끝에 #page=1을 붙여 그림으로 확인하세요.";
+const withImgNote = (t) => (/\[그림(?:: [^\]]+)?\]/.test(t) ? t + IMG_NOTE : t);
 
 /** HTML 태그/엔티티 간단 제거 */
 function strip(s) {
   return String(s || "")
+    .replace(/<img\b[^>]*>/gi, imgMark)
     .replace(/<br\s*\/?\s*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/g, " ")
@@ -137,7 +154,9 @@ function renderAnnex(law, q, efYd) {
   const title = (b) => `${nm(b)} ${strip(b["별표제목"] || "").trim()}`;
   if (!units.length) return "(이 시행일 버전의 응답에 별표가 없습니다. search_annex로 별표를 찾으세요)";
   const kind = q[1] === "별표" ? (b) => /별표/.test(b["별표구분"] || "별표") : (b) => !/별표/.test(b["별표구분"] || "별표");
-  const hit = units.filter((b) => kind(b) && (q[2] === undefined || (Number(b["별표번호"]) === Number(q[2]) && (Number(b["별표가지번호"]) || 0) === Number(q[3] || 0))));
+  let hit = units.filter((b) => kind(b) && (q[2] === undefined || (Number(b["별표번호"]) === Number(q[2]) && (Number(b["별표가지번호"]) || 0) === Number(q[3] || 0))));
+  // 별표가 하나뿐이면 번호 없이 '별표'로만 실린다(번호 0) — '별표 1'로 불러도 그 별표를 준다
+  if (!hit.length && Number(q[2]) === 1 && !q[3]) { const only = units.filter(kind); if (only.length === 1 && !Number(only[0]["별표번호"])) hit = only; }
   if (!hit.length || (q[2] === undefined && hit.length > 1))
     return `${hit.length ? "번호를 붙여 다시 부르세요(예: jo='별표 2')." : `${q[0].trim()}이(가) 이 시행일 버전에 없습니다.`} 실린 별표·서식 ${units.length}건:\n` + units.map((b) => "- " + title(b)).join("\n");
   const flat = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x.flatMap(flat) : typeof x === "object" ? Object.values(x).flatMap(flat) : [String(x)]);
@@ -145,7 +164,7 @@ function renderAnnex(law, q, efYd) {
     const body = strip(flat(b["별표내용"]).join("\n")).trim();
     const link = b["별표서식파일링크"] || b["별표서식PDF파일링크"];
     return `[${title(b)}]${b["별표시행일자"] ? ` (별표 시행 ${fmtDate(b["별표시행일자"])})` : ""}\n` + (body || "(본문 글이 응답에 없음 — 아래 파일을 여세요)") +
-      (link ? `\n\n파일(표·그림이 있으면 이 파일로 확인): ${/^http/.test(link) ? link : "https://www.law.go.kr" + link}` : "");
+      (link ? `\n\n파일(표·그림이 있으면 이 파일을 fetch_page로 읽어 확인): ${/^http/.test(link) ? link : "https://www.law.go.kr" + link}` : "");
   }).join("\n\n");
 }
 
@@ -478,13 +497,13 @@ const TOOLS = [
   },
   {
     name: "get_admin_rule",
-    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패). 질문의 핵심어가 있는 대목은 find(예: '지급기한,면제')로 바로 찾는다 — 긴 지침·고시를 받았으면 질문마다 find로 다시 확인한다. 긴 고시는 응답 상한을 넘으므로 jo(조문 번호, 예: '제5-18조')로 그 조문만 받거나 start로 이어 읽는다. 조문 번호(제N조)가 없는 지침은 맨 앞에 목차가 붙고, jo에 항목 번호(예: '21')를 넣으면 그 항목을 준다. 상한을 넘으면 응답 끝에 잘린 뒤쪽 조문 목록과 다음 start 값이 붙는다.",
+    description: "행정규칙 본문 조회. id에는 반드시 search_admin_rule 결과의 '행정규칙일련번호'(13자리)를 입력 (행정규칙ID를 넣으면 조회 실패). 질문의 핵심어가 있는 대목은 find(예: '지급기한,면제')로 바로 찾는다 — 긴 지침·고시를 받았으면 질문마다 find로 다시 확인한다. 긴 고시는 응답 상한을 넘으므로 jo(조문 번호, 예: '제5-18조')로 그 조문만 받거나 start로 이어 읽는다. 조문 번호(제N조)가 없는 지침은 맨 앞에 목차가 붙고, jo에 항목 번호(예: '21')를 넣으면 그 항목을 준다. 배점·점수 산식·부과기준 같은 숫자는 별표에 있는 경우가 많다 — jo='별표'(목록) 또는 '별표 2'로 별표 본문·파일을 받는다. 상한을 넘으면 응답 끝에 잘린 뒤쪽 조문 목록과 다음 start 값이 붙는다.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "행정규칙일련번호 (13자리, 예: 2000000022226)" },
-        jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19'). '부칙'이면 최근 부칙 3건과 전체 부칙 목록, '부칙 2026.11.3'(공포일)·'부칙 2026-48'(발령번호)이면 그 부칙만" },
-        find: { type: "string", description: "본문·부칙에서 찾을 낱말. 쉼표로 여러 개('지급기한,면제,예외') — 낱말마다 그 말이 든 조문·항목을 제목과 함께 준다. 띄어쓰기는 무시한다" },
+        jo: { type: "string", description: "조문 번호 — 그 조문만 반환. 고시식 번호도 됨(예: '제5-18조', '5-18', '제10조의2'). 쉼표로 여러 개('5-18,5-19'). '부칙'이면 최근 부칙 3건과 전체 부칙 목록, '부칙 2026.11.3'(공포일)·'부칙 2026-48'(발령번호)이면 그 부칙만. '별표 2'·'별지 1'이면 그 별표·서식의 본문과 파일 주소" },
+        find: { type: "string", description: "본문·부칙·별표에서 찾을 낱말. 쉼표로 여러 개('지급기한,면제,예외') — 낱말마다 그 말이 든 조문·항목을 제목과 함께 준다. 띄어쓰기는 무시한다" },
         start: { type: "integer", description: "본문을 이 글자 위치부터 반환(긴 고시 이어 읽기 — 앞 응답 끝의 '다음 start' 값)" },
       },
       required: ["id"],
@@ -573,6 +592,17 @@ const TOOLS = [
         const onlyListed = [...listed].filter((x) => !parsedNos.has(x));
         if (listed.size > 1 && onlyListed.length) adNote = `\n[주의] 응답의 부칙 발령번호 목록은 ${listed.size}건인데 본문에서 나눈 부칙에는 ${onlyListed.map((x) => "제" + x + "호").join(", ")}가 없습니다(원문 본문에 빠졌거나 다른 번호로 적힘). 그 부칙은 국가법령정보센터 행정규칙 화면에서 확인하세요.`;
       }
+      // 별표: 본문(글로 온 것)과 파일 주소. 전에는 전문을 받을 때 맨 끝 목록에만 있어 조문·낱말로 찾으면 별표가 있는 줄 몰랐다
+      // (2026-12-22 실측: 협상에 의한 계약체결기준의 기술능력·입찰가격 평가 산식은 별표에만 있음).
+      const annexes = arr((svc["별표"] || {})["별표단위"]);
+      const annexLine = (b) => `- ${b["별표구분"] || "별표"}${Number(b["별표번호"]) ? ` ${Number(b["별표번호"])}${Number(b["별표가지번호"]) ? "의" + Number(b["별표가지번호"]) : ""}` : ""} ${strip(b["별표제목"] || "").trim()}` +
+        (b["별표서식파일링크"] || b["별표서식PDF파일링크"] ? ` | 파일: https://www.law.go.kr${b["별표서식파일링크"] || b["별표서식PDF파일링크"]}` : "");
+      const annexTail = annexes.length ? `\n\n[이 규정의 별표·서식 ${annexes.length}건 — 본문은 jo='별표 N', 배점·산식·부과기준 등은 여기에 있을 수 있음]\n` + annexes.slice(0, 15).map(annexLine).join("\n") + (annexes.length > 15 ? `\n- … 외 ${annexes.length - 15}건(전체 목록은 jo='별표')` : "") : "";
+      const anQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^\[?\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?\s*호?\s*(?:의\s*(\d+))?/) : null;
+      if (anQ) {
+        if (!annexes.length) return out + `(이 행정규칙 응답에 별표·서식이 없습니다. search_annex에 규정 이름을 넣어 한 번 더 확인하세요)`;
+        return clip(out + renderAnnex(svc, anQ, ""));
+      }
       const adQ = a.jo !== undefined && a.jo !== null ? String(a.jo).trim().match(/^부칙\s*(.*)$/) : null;
       if (adQ) {
         if (!addenda.length) throw new Error(`이 행정규칙 응답에 부칙 항목이 없습니다(응답 항목: ${Object.keys(svc).join(", ")}). 부칙은 국가법령정보센터 행정규칙 화면(admRulInfoR.do?admRulSeq=${id})에서 확인하세요.`);
@@ -589,7 +619,9 @@ const TOOLS = [
       if (a.find !== undefined && a.find !== null && String(a.find).trim() !== "") {
         const words = String(a.find).split(/[,，]/).map((w) => w.trim()).filter(Boolean).slice(0, 10);
         const units = (noJo ? sections.flatMap((x) => x.lines.map((l) => ({ head: x.path, text: l }))) : texts.map((t) => ({ head: "", text: t })))
-          .concat(addenda.map((d) => ({ head: `부칙 ${d.date ? fmtDate(d.date) : ""}${d.no ? " 제" + d.no + "호" : ""}`.trim(), text: d.text })));
+          .concat(addenda.map((d) => ({ head: `부칙 ${d.date ? fmtDate(d.date) : ""}${d.no ? " 제" + d.no + "호" : ""}`.trim(), text: d.text })))
+          .concat(annexes.map((b) => ({ head: `${b["별표구분"] || "별표"}${Number(b["별표번호"]) ? " " + Number(b["별표번호"]) : ""} ${strip(b["별표제목"] || "").trim()}`, text: strip([b["별표내용"]].flat(5).map((x) => (typeof x === "string" ? x : "")).join("\n")) })).filter((x) => x.text.trim()));
+        const noBody = annexes.filter((b) => ![b["별표내용"]].flat(5).some((x) => typeof x === "string" && strip(x).trim()));
         const blocks = []; const none = [];
         for (const w of words) {
           const re = new RegExp([...w.replace(/\s+/g, "")].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"), "i");
@@ -600,8 +632,9 @@ const TOOLS = [
             return `- ${u.head ? "[" + u.head + "] " : ""}${from > 0 ? "…" + (joKey(u.text) ? `(제${joKey(u.text).replace("의", "조의")}${joKey(u.text).includes("의") ? "" : "조"} 안) ` : "") : ""}${u.text.slice(from, to).trim()}${to < u.text.length ? "…" : ""}`;
           }).join("\n"));
         }
-        if (none.length) blocks.push(`※ 이 본문에서 못 찾은 말: ${none.join(", ")} — 규정이 쓰는 다른 표현(예: 이의신청 → 이의를 제기, 폐업 → 사업의 폐지)으로 바꿔 다시 찾으세요. 별표·서식 파일은 이 검색에 들어가지 않습니다.`);
-        return clip(out + blocks.join("\n\n"));
+        if (none.length) blocks.push(`※ 이 본문에서 못 찾은 말: ${none.join(", ")} — 규정이 쓰는 다른 표현(예: 이의신청 → 이의를 제기, 폐업 → 사업의 폐지)으로 바꿔 다시 찾으세요.`);
+        if (noBody.length) blocks.push(`※ 본문 글이 응답에 없어 찾지 못한 별표·서식 ${noBody.length}건은 파일을 열어 확인하세요.`);
+        return clip(out + blocks.join("\n\n") + annexTail);
       }
       if (noJo && a.jo !== undefined && a.jo !== null && String(a.jo).trim() !== "") {
         const want = String(a.jo).split(/[,，]/).map((j) => j.replace(/\s+/g, "").replace(/^제/, "").replace(/[조항.]+$/, "")).filter(Boolean);
@@ -616,18 +649,13 @@ const TOOLS = [
           const keys = texts.map(joKey).filter(Boolean);
           throw new Error(`조문 ${want.map((w) => "제" + w + "조").join(", ")}을(를) 이 행정규칙에서 찾지 못했습니다. 있는 조문 번호 예: ${keys.slice(0, 8).join(", ")} … ${keys.slice(-5).join(", ")} (총 ${keys.length}개). jo 없이 start로 이어 읽을 수도 있습니다.`);
         }
-        return clip(out + hit.join("\n\n"));
+        return clip(out + hit.join("\n\n") + (/별표|별지|서식/.test(hit.join(" ")) ? annexTail : ""));
       }
       if (noJo && sections.length > 3) out += `[목차 — 조문 번호가 없는 지침. 항목만 보려면 jo='항목 번호', 낱말로 찾으려면 find]\n` + sections.map((x) => x.path).join("\n").slice(0, 4000) + "\n\n";
       if (rawTexts.length) out += rawTexts.join("\n\n");
       if (addenda.length) out += `\n\n[부칙 ${addenda.length}건 — 본문은 jo='부칙'(최근 3건) 또는 jo='부칙 공포일'로 조회]`;
-      const annexes = arr((svc["별표"] || {})["별표단위"]);
-      if (annexes.length) {
-        out += `\n\n[별표·서식 ${annexes.length}건]\n` + annexes.map((b) =>
-          `- ${b["별표구분"] || ""} ${b["별표번호"] ? `제${Number(b["별표번호"])}호` : ""} ${strip(b["별표제목"] || "")}` +
-          (b["별표서식파일링크"] ? ` | 파일: https://www.law.go.kr${b["별표서식파일링크"]}` : "")
-        ).join("\n");
-      }
+      if (annexes.length) out += `\n\n[별표·서식 ${annexes.length}건 — 본문은 jo='별표 N'. 배점·산식·부과기준 등은 여기에 있을 수 있음]\n` + annexes.map(annexLine).join("\n");
+      out = withImgNote(out);
       // 긴 고시: 상한에서 그냥 자르지 말고 위치(start)·잘린 뒤쪽 조문 목록을 알린다(2026-12-04 — 증권의 발행 및 공시 등에 관한 규정 제5-18조가 잘려 할인율 적용배제 조항을 못 봄).
       const start = Math.max(0, Number.isFinite(+a.start) ? Math.floor(+a.start) : 0);
       const total = out.length;
@@ -794,28 +822,71 @@ const TOOLS = [
   },
   {
     name: "search_annex",
-    description: "법령의 별표·서식 검색(licbyl). 별표/서식 명칭 또는 관련 법령명으로 검색하며, HWP/PDF 파일 다운로드 링크를 반환. '별표9', '별지 제1호서식' 같은 부속자료 확인에 사용.",
+    description: "법령·행정규칙(고시·훈령·예규)의 별표·서식 검색. 별표 이름('제안서의 평가항목'), 법령·규정 이름('협상에 의한 계약체결기준'), 둘을 합친 말('국가계약법 시행규칙 별표 2')로 찾으며 HWP/PDF 파일 주소를 준다(그 주소는 fetch_page로 읽는다). '별표9', '별지 제1호서식' 같은 부속자료 확인에 사용.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "검색어 (예: 법인세, 감가상각)" },
+        query: { type: "string", description: "검색어 (예: 법인세, 감가상각, 협상에 의한 계약체결기준)" },
         display: { type: "integer", description: "결과 수 (기본 10)" },
       },
       required: ["query"],
     },
     handler: async (a) => {
-      const { items, root, note, rerankNote } = await nameSearch({
-        target: "licbyl", query: a.query, display: a.display,
-        fields: ["별표명", "관련법령명"], label: "별표·서식", listPath: (r) => r.licbyl,
+      // 법령(licbyl)·행정규칙(admbyl) × 별표 이름(search=1)·소속 규정 이름(search=2). 전에는 법령의 별표 이름만 찾아,
+      // 설명과 달리 법령 이름으로는 늘 0건이고 고시·예규의 별표는 아예 나오지 않았다(2026-12-22 실측).
+      const want = Math.min(a.display || 10, 100);
+      const raw = String(a.query || "").trim();
+      const nm = raw.match(/(별표|별지|서식)\s*(?:제\s*)?(\d+)?\s*호?\s*(?:의\s*(\d+))?\s*(?:서식)?/);
+      const rest = nm ? raw.replace(nm[0], " ").replace(/\s+/g, " ").trim() : "";
+      const byRule = !!(nm && nm[2] && rest);
+      const q = byRule ? rest : raw;
+      const listOf = (r) => { for (const v of Object.values(r || {})) { const l = arr(v).filter((x) => x && typeof x === "object" && "별표명" in x); if (l.length) return l; } return []; };
+      const SRC = [["licbyl", "2", "법령"], ["admbyl", "2", "행정규칙"], ["licbyl", "1", "법령"], ["admbyl", "1", "행정규칙"]].filter((x) => !byRule || x[1] === "2");
+      const run = (text) => Promise.all(SRC.map(async ([target, search, label]) => {
+        try {
+          const data = await drf("lawSearch.do", { target, search, query: text, display: 100 });
+          const root = data[Object.keys(data)[0]] || {};
+          return { target, search, label, total: Number(root.totalCnt) || 0, items: listOf(root) };
+        } catch (e) { return { target, search, label, total: 0, items: [], error: e.message }; }
+      }));
+      let used = q, got = await run(q), note = "";
+      const tokens = q.split(/\s+/);
+      if (!got.some((g) => g.items.length) && !got.some((g) => g.error) && tokens.length > 2) {
+        used = tokens.slice(0, 2).join(" "); got = await run(used);
+        if (got.some((g) => g.items.length)) note = `※ 원 검색어 "${q}" 0건 → 검색어를 "${used}"로 완화해 재검색한 결과입니다.\n\n`;
+      }
+      const failed = got.filter((g) => g.error);
+      const failNote = failed.length ? `\n\n[주의] 일부 검색이 실패해 결과가 빠졌을 수 있습니다(${failed.map((g) => `${g.label} ${g.search === "2" ? "규정 이름" : "별표 이름"}: ${g.error}`).join(" / ")}). 0건이어도 '없음'을 뜻하지 않습니다.` : "";
+      const ruleOf = (x) => strip(x["관련법령명"] || x["관련행정규칙명"] || "");
+      const seen = new Set(), all = [];
+      for (const g of got) for (const x of g.items) {
+        const k = `${g.target}|${x["별표일련번호"] || x["별표서식파일링크"] || ruleOf(x) + x["별표번호"] + x["별표명"]}`;
+        if (seen.has(k)) continue; seen.add(k);
+        all.push({ x, g, rule: ruleOf(x), name: strip(x["별표명"] || "") });
+      }
+      const bare = (t) => normName(t).replace(/^\([^)]*\)/, "");
+      const nq = bare(used);
+      const grade = (n) => (n === nq ? 0 : n.startsWith(nq) ? 1 : n.includes(nq) ? 2 : 3);
+      const numKey = (x) => Number(String(x["별표번호"] || "0").padEnd(6, "0")) || 0;
+      const kindRank = (x) => (/별표/.test(x["별표종류"] || "") ? 0 : 1);
+      let rows = all.map((e, i) => ({ ...e, i, r: Math.min(grade(bare(e.rule)), grade(bare(e.name))) }));
+      if (byRule) {
+        const num = Number(nm[2]), sub = Number(nm[3] || 0);
+        rows = rows.filter((e) => { const v = String(e.x["별표번호"] || ""); const n = Number(v.slice(0, 4)), s2 = Number(v.slice(4)) || 0; return (nm[1] === "별표") === /별표/.test(e.x["별표종류"] || "별표") && (n === num || (n === 0 && num === 1)) && s2 === sub; });
+      }
+      rows.sort((m, n) => m.r - n.r || m.rule.localeCompare(n.rule) || kindRank(m.x) - kindRank(n.x) || numKey(m.x) - numKey(n.x) || m.i - n.i);
+      if (!rows.length) return `"${a.query}" 별표·서식 검색 결과가 없습니다(법령·행정규칙의 별표 이름과 규정 이름을 모두 찾음${byRule && all.length ? ` — "${rest}"의 별표·서식 ${all.length}건 중 그 번호가 없음` : ""}). 규정 이름만 넣어 다시 찾거나, get_law_text·get_admin_rule에 jo='별표 N'을 넣어 확인하세요.` + failNote;
+      const shown = rows.slice(0, want);
+      const lines = shown.map(({ x, g, rule, name }) => {
+        const v = String(x["별표번호"] || ""); const n = Number(v.slice(0, 4)), s2 = Number(v.slice(4));
+        const seq = x["관련법령일련번호"] || x["관련행정규칙일련번호"] || "-";
+        const pdf = x["별표서식PDF파일링크"], f = x["별표서식파일링크"];
+        return `[${x["별표종류"] || ""}${n ? ` 제${n}호${s2 ? `의${s2}` : ""}` : ""}] ${name} — ${rule}${g.target === "admbyl" ? ` (행정규칙${x["행정규칙종류"] ? "·" + x["행정규칙종류"] : ""})` : ""}\n` +
+          `  소관 ${x["소관부처명"] || "-"} | ${g.target === "admbyl" ? `행정규칙일련번호 ${seq} (발령 ${fmtDate(x["발령일자"])})` : `관련법령 MST ${seq} (공포 ${fmtDate(x["공포일자"])})`}` +
+          (f ? `\n  파일: https://www.law.go.kr${f}` : "") + (pdf ? ` | PDF: https://www.law.go.kr${pdf}` : "");
       });
-      if (!items.length) return `"${a.query}" 별표·서식 검색 결과가 없습니다.`;
-      const lines = items.map((x) =>
-        `[${x["별표종류"] || ""}${x["별표번호"] ? ` 제${Number(x["별표번호"].slice(0, 4))}호${Number(x["별표번호"].slice(4)) ? `의${Number(x["별표번호"].slice(4))}` : ""}` : ""}] ${x["별표명"] || ""} — ${x["관련법령명"]}\n` +
-        `  소관 ${x["소관부처명"] || "-"} | 관련법령 MST ${x["관련법령일련번호"] || "-"} (공포 ${fmtDate(x["공포일자"])})` +
-        (x["별표서식파일링크"] ? `\n  HWP: https://www.law.go.kr${x["별표서식파일링크"]}` : "") +
-        (x["별표서식PDF파일링크"] ? ` | PDF: https://www.law.go.kr${x["별표서식PDF파일링크"]}` : "")
-      );
-      return note + rerankNote + `총 ${root.totalCnt}건 중 ${items.length}건\n\n` + lines.join("\n\n");
+      const cut = got.filter((g) => g.total > g.items.length).map((g) => `${g.label} ${g.search === "2" ? "규정 이름" : "별표 이름"} ${g.total}건 중 ${g.items.length}건`);
+      return note + `${rows.length}건 중 ${shown.length}건 (규정 이름·별표 이름이 검색어와 가까운 순)${cut.length ? `\n※ 더 있음: ${cut.join(", ")}만 받음 — 규정 이름을 더 구체적으로` : ""}\n\n` + lines.join("\n\n") + failNote;
     },
   },
   {
@@ -913,6 +984,7 @@ const TOOLS = [
       properties: {
         source: { type: "string", enum: ["admin_appeal", "ftc", "privacy", "labor", "acrc", "env", "kcc", "employment_insurance", "industrial_accident", "land"], description: "위원회 구분" },
         id: { type: "string", description: "결정문/재결례 일련번호" },
+        start: { type: "integer", description: "이 글자 위치부터 이어 읽기(긴 결정문 — 앞 응답 끝의 '다음 start' 값)" },
       },
       required: ["source", "id"],
     },
@@ -935,7 +1007,10 @@ const TOOLS = [
         const s = strip(v).trim();
         if (s) parts.push(`■ ${k}\n${s}`);
       }
-      return clip(parts.join("\n\n") || "(본문 데이터가 없습니다)");
+      const full = parts.join("\n\n") || "(본문 데이터가 없습니다)";
+      const at = Math.max(0, Math.floor(Number(a.start) || 0)), end = Math.min(full.length, at + MAX_OUT - 500);
+      if (!at && end >= full.length) return withImgNote(full);
+      return withImgNote((at ? `[${at}자부터]\n` : "") + full.slice(at, end)) + (end < full.length ? `\n\n…(전체 ${full.length}자 중 ${end}자까지. 이어 읽으려면 start=${end})` : "");
     },
   },
   {

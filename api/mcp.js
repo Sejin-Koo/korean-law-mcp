@@ -88,22 +88,26 @@ function imgMark(tag) {
   let u = at("src");
   if (!u && /^\d+$/.test(at("id"))) u = `/LSW/flDownload.do?flSeq=${at("id")}`;
   if (!u || /^data:/i.test(u)) return " [그림] ";
+  // 경로 없는 파일 이름(table_image_79(1).png)은 법제처 내부 이름이라 열리지 않는다 — 자리만 남기고 웹 화면에서 찾게 한다
+  if (!/^https?:|\//i.test(u)) return " [그림: 주소 없음] ";
   try { u = new URL(u, "https://www.law.go.kr/LSW/").href.replace(/^http:\/\/(www\.)?law\.go\.kr/, "https://www.law.go.kr"); } catch (e) { return " [그림] "; }
   return ` [그림: ${u}] `;
 }
-const IMG_NOTE = "\n\n★ [그림: 주소]는 원문이 그림으로 실은 표·산식입니다. 그 내용은 이 글에 없으니, 답의 근거면 그 주소를 fetch_page로 읽거나(글자 인식) 주소 끝에 #page=1을 붙여 그림으로 확인하세요.";
+const IMG_NOTE = "\n\n★ [그림: 주소]는 원문이 그림으로 실은 표·산식입니다. 그 내용은 이 글에 없으니, 답의 근거면 그 주소를 fetch_page로 읽거나(글자 인식) 주소 끝에 #page=1을 붙여 그림으로 확인하세요. '주소 없음'인 그림은 법제처 자료에 파일이 연결돼 있지 않은 것이니 원 기관의 문서(공정위 의결서는 case.ftc.go.kr 의결서 PDF)로 확인하세요.";
 const withImgNote = (t) => (/\[그림(?:: [^\]]+)?\]/.test(t) ? t + IMG_NOTE : t);
 
 /** HTML 태그/엔티티 간단 제거 */
 function strip(s) {
   return String(s || "")
     .replace(/<img\b[^>]*>/gi, imgMark)
+    .replace(/<(?=\s*[가-힣])([^<>]{1,200})>/g, "\u0001$1\u0002") // 본문 글자인 꺾쇠(<표 71>, <개정 2026. 1. 1.>)는 태그가 아니다
     .replace(/<br\s*\/?\s*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
+    .replace(/&gt;/g, ">")
+    .replace(/\u0001/g, "<").replace(/\u0002/g, ">");
 }
 
 /** 조문 번호 없는 지침: 붙어 온 항목 머리(Ⅰ. / 1. / 3-1. / 가. / (1)) 앞에서 줄을 나눈다. 날짜(2008. 12. 5.)·인용(제2018-21호)은 나누지 않는다 */
@@ -163,7 +167,8 @@ function renderAnnex(law, q, efYd) {
   return hit.map((b) => {
     const body = strip(flat(b["별표내용"]).join("\n")).trim();
     const link = b["별표서식파일링크"] || b["별표서식PDF파일링크"];
-    return `[${title(b)}]${b["별표시행일자"] ? ` (별표 시행 ${fmtDate(b["별표시행일자"])})` : ""}\n` + (body || "(본문 글이 응답에 없음 — 아래 파일을 여세요)") +
+    const holes = (body.match(/^\s*[?□]\s*$/gm) || []).length;
+    return `[${title(b)}]${holes ? ` ★ 산식이 빠진 자리 ${holes}곳('?'만 있는 줄) — 산식은 아래 파일로 확인하세요` : ""}${b["별표시행일자"] ? ` (별표 시행 ${fmtDate(b["별표시행일자"])})` : ""}\n` + (body || "(본문 글이 응답에 없음 — 아래 파일을 여세요)") +
       (link ? `\n\n파일(표·그림이 있으면 이 파일을 fetch_page로 읽어 확인): ${/^http/.test(link) ? link : "https://www.law.go.kr" + link}` : "");
   }).join("\n\n");
 }
@@ -851,6 +856,16 @@ const TOOLS = [
       }));
       let used = q, got = await run(q), note = "";
       const tokens = q.split(/\s+/);
+      // 약칭('하도급법 시행령')은 별표 검색이 알아듣지 못한다 → 법령 검색으로 정식 이름을 찾아 다시
+      if (!got.some((g) => g.items.length) && !got.some((g) => g.error) && /(법|령|규칙|규정)$/.test(q)) {
+        try {
+          const d2 = await drf("lawSearch.do", { target: "law", query: q, display: 100 });
+          const laws = arr((d2[Object.keys(d2)[0]] || {}).law);
+          const hit = laws.find((x) => normName(x["법령약칭명"]) === normName(q) || normName(x["법령명한글"]) === normName(q)) || (laws.length === 1 ? laws[0] : null);
+          const full = hit && strip(hit["법령명한글"]);
+          if (full && normName(full) !== normName(q)) { used = full; got = await run(full); if (got.some((g) => g.items.length)) note = `※ "${q}"의 정식 이름 "${full}"(으)로 찾은 결과입니다.\n\n`; }
+        } catch (e) { /* 아래 완화 검색으로 */ }
+      }
       if (!got.some((g) => g.items.length) && !got.some((g) => g.error) && tokens.length > 2) {
         used = tokens.slice(0, 2).join(" "); got = await run(used);
         if (got.some((g) => g.items.length)) note = `※ 원 검색어 "${q}" 0건 → 검색어를 "${used}"로 완화해 재검색한 결과입니다.\n\n`;

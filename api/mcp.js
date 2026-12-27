@@ -136,17 +136,37 @@ function itemSections(lines) {
   return out;
 }
 
-/** 조번호 입력("제10조의2", "10의2", "10", "001002") → JO 6자리 */
+/** 조번호 입력("제10조의2", "10의2", "10-2", "10", "001002") → JO 6자리 */
 function normalizeJo(jo) {
   if (jo === undefined || jo === null || jo === "") return undefined;
   const s = String(jo).trim();
   if (/^\d{6}$/.test(s)) return s;
-  const m = s.match(/(\d+)\s*조?\s*(?:의\s*(\d+))?/);
+  const m = s.match(/(\d+)\s*조?\s*(?:(?:의|-)\s*(\d+))?/);
   if (!m) throw new Error(`조번호 형식을 해석할 수 없습니다: "${jo}" (예: "제38조", "38", "10의2", "001002")`);
-  const main = m[1].padStart(4, "0");
-  const sub = (m[2] || "0").padStart(2, "0");
-  return main + sub;
+  return m[1].padStart(4, "0") + (m[2] || "0").padStart(2, "0");
 }
+
+/**
+ * jo 하나에 조문 여러 개("제360조의2, 제360조의3")가 오면 모두 준다. 숫자만 읽어 엉뚱한 조문을 주지 않게 장·절·항만 적은 것은 거절한다
+ * (2026-12-27 점검: 첫 조문만 말없이 돌려줬고, '제2장'에 제2조 본문을 줬다).
+ */
+function parseJoList(jo) {
+  if (jo === undefined || jo === null || String(jo).trim() === "") return [];
+  const s = String(jo).trim();
+  if (/[~∼〜]|부터/.test(s)) throw new Error(`조문 범위("${s}")는 받지 않습니다. 쉼표로 나눠 적으세요(예: '제360조의2, 제360조의3'). 조문 번호는 jo 없이 부르면 나오는 목차에서 확인하세요.`);
+  const parts = s.split(/[,，、;]|\s및\s|\s와\s|\s과\s/).map((x) => x.trim()).filter(Boolean);
+  const out = [];
+  for (const x of parts) {
+    if (!/\d\s*조/.test(x) && /\d\s*(편|장|절|관|항|호|목)/.test(x))
+      throw new Error(`"${x}"은(는) 조문 번호가 아닙니다. jo에는 조문 번호(예: '제38조')를 넣으세요 — 편·장·절에 어떤 조문이 있는지는 jo 없이 부르면 나오는 목차에서 확인하세요.`);
+    const many = x.match(/제?\s*\d+\s*조(?:\s*의\s*\d+)?/g);
+    // '제38조제2항 제39조'처럼 띄어 쓴 여러 조문도 받는다
+    for (const y of many && many.length > 1 ? many : [x]) { const n = normalizeJo(y); if (!out.includes(n)) out.push(n); }
+  }
+  if (out.length > 20) throw new Error(`한 번에 조문 20개까지입니다(요청 ${out.length}개). 나눠서 부르세요.`);
+  return out;
+}
+const joName = (jo6) => `제${Number(jo6.slice(0, 4))}조${Number(jo6.slice(4)) ? `의${Number(jo6.slice(4))}` : ""}`;
 
 /**
  * jo='별표 2' — 그 시행일 버전에 실린 별표를 준다.
@@ -189,6 +209,34 @@ async function searchWithRelax(target, query, extra, listPath) {
   }
   return { root, items, note };
 }
+
+/**
+ * 제목(안건명·사건명·조약명) 검색이 0건이면 본문 검색(search=2)까지 해 본 뒤에 '없음'으로 답한다.
+ * 전에는 제목만 찾고 '검색 결과가 없습니다'로 끝내, 본문에 그 말이 있는 해석례도 없는 것으로 읽혔다(2026-12-27 점검).
+ * 순서: 제목 → 본문 → (앞 두 낱말로 줄여) 제목 → 본문. search를 직접 주면 그 방식만.
+ */
+async function searchTitleThenBody(target, query, search, listPath) {
+  const once = async (q, mode) => {
+    const data = await drf("lawSearch.do", { target, query: q, search: mode, display: 100 });
+    const root = data[Object.keys(data)[0]] || {};
+    return { root, items: arr(listPath(root)) };
+  };
+  const modes = search ? [Number(search)] : [1, 2];
+  const tokens = String(query).trim().split(/\s+/);
+  const queries = [query, ...(tokens.length > 2 ? [tokens.slice(0, 2).join(" ")] : [])];
+  let last = { root: {}, items: [] };
+  for (const q of queries) for (const mode of modes) {
+    last = await once(q, mode);
+    if (!last.items.length) continue;
+    const notes = [];
+    if (q !== query) notes.push(`원 검색어 "${query}" 0건 → "${q}"로 줄여 다시 찾음`);
+    if (mode === 2 && !search) notes.push("제목에는 없어 본문 검색으로 찾은 결과 — 본문에 낱말이 들어 있을 뿐인 것이 섞이므로 본문을 열어 확인하고 고르세요");
+    return { ...last, note: notes.length ? `※ ${notes.join(" / ")}\n\n` : "", tried: modes };
+  }
+  return { ...last, note: "", tried: modes };
+}
+const SEARCH_ARG = { type: "integer", description: "1=제목만, 2=본문만. 생략하면 제목에서 찾고 0건일 때 본문까지 찾는다" };
+const noneText = (q, what, tried) => `"${q}" ${what} 검색 결과가 없습니다(${tried.map((m) => (m === 2 ? "본문" : "제목")).join("·")} 검색 0건). 낱말을 바꿔 한 번 더 찾아보세요 — 0건이 곧 '없음'은 아닙니다.`;
 
 /**
  * 법령명 검색(search=1) 결과 재정렬용.
@@ -298,6 +346,61 @@ function tokenCoverage(title, q) {
   return String(q).trim().split(/\s+/).filter((tk) => tk && t.includes(normName(tk))).length;
 }
 
+// ---------------------------------------------------------------- 판·본문 확인 공용
+
+const digits = (v) => String(v || "").replace(/[^0-9]/g, "");
+
+/** 본문이 빈 응답 — 빈 양식을 그대로 주면 '내용이 없는 판례'로 읽힌다. 왜 비었는지와 다음 할 일을 적는다. */
+function noBodyText(what, id, data, tool, why = "") {
+  const said = Object.values(data || {}).find((v) => typeof v === "string");
+  return `[본문 없음] ${what} 일련번호 ${id}의 본문을 법제처가 주지 않았습니다${said ? `(법제처 응답: ${said.slice(0, 120)})` : ""}. ${why}번호가 틀렸을 수도 있으니 ${tool} 결과의 일련번호와 같은지 확인하세요. 내용을 짐작해 쓰지 마세요.`;
+}
+
+/** 같은 이름의 행정규칙 판들 중 오늘 시행 중인 판(시행일이 오늘 이전인 것 중 가장 늦은 것, 같으면 나중 발령) */
+function inForce(list, today) {
+  return list.filter((x) => digits(x["시행일자"]) && digits(x["시행일자"]) <= today)
+    .sort((p, q) => digits(q["시행일자"]).localeCompare(digits(p["시행일자"])) || digits(q["발령일자"]).localeCompare(digits(p["발령일자"])))[0] || null;
+}
+async function ruleInForce(name, today) {
+  try {
+    const d = await drf("lawSearch.do", { target: "admrul", query: name, nw: "2", display: 100 });
+    return inForce(arr((d[Object.keys(d)[0]] || {}).admrul).filter((x) => normName(x["행정규칙명"]) === normName(name)), today);
+  } catch { return null; }
+}
+const ruleNowLine = (x, now) => digits(x["시행일자"]) <= todayKST() ? "" : now
+  ? `\n  ⚠ 위 판은 아직 시행 전입니다. 지금 시행 중인 판: 행정규칙일련번호 ${now["행정규칙일련번호"]} (발령 ${fmtDate(now["발령일자"])}, 시행 ${fmtDate(now["시행일자"])})`
+  : "\n  ⚠ 위 판은 아직 시행 전입니다. 지금 시행 중인 판은 history=true로 찾으세요.";
+
+/** 조문 머리 후보 중 번호가 커지는 가장 긴 줄기를 고른다. 앞에서부터 커지는 것만 잇던 방식은 본문이 뒤 조문을 인용('제7-5조(…)에 따라')하면
+ *  그 사이 조문을 모두 놓쳤다. 문장이 끝난 자리(마침표·꺾쇠 뒤)의 후보를 더 믿는다. */
+function pickHeads(t, re, numOf, geq) {
+  let c = []; let m;
+  while ((m = re.exec(t))) {
+    const prev = t.slice(Math.max(0, m.index - 1), m.index);
+    c.push({ at: m.index, dash: m[1].split("-").length - 1, n: numOf(m[1] + (m[2] ? "의" + m[2] : "")), w: !prev || /[.>〉)\]\n]/.test(prev) ? 10 : /\s/.test(prev) ? 3 : 6 });
+  }
+  // 번호 꼴(제5조 / 제5-18조)은 한 규칙 안에서 같다 — 다른 꼴은 다른 법령의 인용이다
+  const depth = [0, 1, 2].map((d) => c.filter((x) => x.dash === d).reduce((n, x) => n + x.w, 0));
+  c = c.filter((x) => x.dash === depth.indexOf(Math.max(...depth)));
+  const best = c.map((x) => x.w), from = c.map(() => -1); let end = -1;
+  for (let i = 0; i < c.length; i++) {
+    for (let j = 0; j < i; j++) if (geq(c[i].n, c[j].n) && best[j] + c[i].w > best[i]) { best[i] = best[j] + c[i].w; from[i] = j; }
+    if (end < 0 || best[i] > best[end]) end = i;
+  }
+  const cuts = []; for (let i = end; i >= 0; i = from[i]) cuts.unshift(c[i].at);
+  return cuts;
+}
+
+/** 띄어쓰기를 뺀 이름이나 약칭으로 정식 법령명을 찾는다. 못 찾으면 "" */
+async function officialLawName(q) {
+  try {
+    const d = await drf("lawSearch.do", { target: "law", query: String(q).trim(), display: 100 });
+    const laws = arr((d.LawSearch || {}).law);
+    const hit = laws.find((x) => normName(x["법령명한글"]) === normName(q)) || laws.find((x) => normName(x["법령약칭명"]) === normName(q));
+    return hit ? strip(hit["법령명한글"]).trim() : "";
+  } catch { return ""; }
+}
+
 // ---------------------------------------------------------------- tools
 
 const COMMITTEE = {
@@ -325,10 +428,11 @@ const TOOLS = [
       const want = Math.min(a.display || 10, 100);
       const page = a.page || 1;
       // 법령명 검색 1페이지는 넉넉히(100건) 받아 완전일치 우선으로 재정렬한 뒤 잘라 준다.
-      const wide = mode === 1 && page === 1 && want < 100;
+      // 2페이지부터도 같은 순서에서 잘라야 1페이지에서 밀려난 법령이 빠지거나 겹치지 않는다(2026-12-27 — 전에는 1페이지만 재정렬해 2페이지와 겹침).
+      const wide = mode === 1 && want < 100 && page * want <= 100;
       const { items: raw, root, note } = await searchWithRelax(
         "law", a.query,
-        { search: mode, display: wide ? 100 : want, page },
+        { search: mode, display: wide ? 100 : want, page: wide ? 1 : page },
         (r) => r.law
       );
       if (!raw.length) return `"${a.query}" 검색 결과가 없습니다. (총 ${root.totalCnt || 0}건)`;
@@ -338,15 +442,16 @@ const TOOLS = [
       let rerankNote = "";
       if (mode === 1) {
         const sorted = rerankByName(raw, a.query, LAW_FIELDS);
-        items = wide ? sorted.slice(0, want) : sorted;
-        const promoted = items.filter((x) => raw.indexOf(x) >= items.length);
+        items = wide ? sorted.slice((page - 1) * want, page * want) : sorted;
+        if (!items.length) return `"${a.query}" 검색 결과는 총 ${root.totalCnt}건이라 ${page}페이지가 없습니다.`;
+        const promoted = page === 1 ? items.filter((x) => raw.indexOf(x) >= items.length) : [];
         if (promoted.length) {
           rerankNote =
             `※ 법제처 법령명 검색은 부분일치·가나다순이라 "${a.query}"에 정확히 대응하는 법령이 뒤로 밀립니다. ` +
             `완전일치·접두일치 ${promoted.length}건을 앞으로 재정렬했습니다.\n\n`;
         }
         const total = Number(root.totalCnt) || 0;
-        if (wide && total > 100 && nameMatchRank(items[0], a.query, LAW_FIELDS) > 9) {
+        if (wide && page === 1 && total > 100 && nameMatchRank(items[0], a.query, LAW_FIELDS) > 9) {
           rerankNote +=
             `※ 총 ${total}건 중 앞 100건만 확인했고 그 안에 완전일치 법령이 없습니다. ` +
             `검색어를 더 구체적으로 바꾸거나 page를 넘겨 확인하세요.\n\n`;
@@ -369,7 +474,7 @@ const TOOLS = [
       properties: {
         mst: { type: "string", description: "법령일련번호(MST) — search_law 결과의 MST. 특정 시점 버전을 가리킴(권장)" },
         law_id: { type: "string", description: "법령ID — MST가 없을 때 사용(항상 현행 기준)" },
-        jo: { type: "string", description: "조번호 (예: '제38조', '38', '10의2'). 생략 시 조문 목차 반환. '부칙'이면 최근 부칙 3건 본문과 전체 부칙 목록, '부칙 21448'(공포번호)·'부칙 2026.3.6'(공포일)이면 그 부칙만(경과조치·시행일 단서 확인용)" },
+        jo: { type: "string", description: "조번호 (예: '제38조', '38', '10의2'). 여러 조문은 쉼표로('제360조의2, 제360조의3'). 장·절 번호는 받지 않는다. 생략 시 조문 목차 반환. '부칙'이면 최근 부칙 3건 본문과 전체 부칙 목록, '부칙 21448'(공포번호)·'부칙 2026.3.6'(공포일)이면 그 부칙만(경과조치·시행일 단서 확인용)" },
         full: { type: "boolean", description: "true면 jo 없이도 전체 조문 본문 반환(응답이 매우 클 수 있음)" },
       },
     },
@@ -377,9 +482,11 @@ const TOOLS = [
       if (!a.mst && !a.law_id) throw new Error("mst 또는 law_id 중 하나는 필수입니다. search_law로 먼저 MST를 확인하세요.");
       const addenda = parseAddendaQuery(a.jo);
       const annexQ = addenda ? null : String(a.jo ?? "").trim().match(/^\[?\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?\s*호?\s*(?:의\s*(\d+))?/);
-      const jo = addenda || annexQ ? undefined : normalizeJo(a.jo);
-      const { law, source, label, note } = await resolveLawText({ mst: a.mst, lawId: a.law_id, jo });
+      const joList = addenda || annexQ ? [] : parseJoList(a.jo);
+      const jo = joList[0];
+      const { law, source, label, note, fetchJo } = await resolveLawText({ mst: a.mst, lawId: a.law_id, jo });
       const basic = law["기본정보"] || {};
+      if (!basic["법령명_한글"]) throw new Error(`${a.mst ? `MST ${a.mst}` : `법령ID ${a.law_id}`}에 해당하는 법령을 찾지 못했습니다. 번호가 틀렸을 수 있으니 search_law로 다시 확인하세요.`);
       const efYd = String(basic["시행일자"] || basic["조문별시행일자"] || "").replace(/[^0-9]/g, "");
       const lawName = basic["법령명_한글"] || "";
       let head =
@@ -394,13 +501,14 @@ const TOOLS = [
       if (annexQ) return clip(head + renderAnnex(law, annexQ, efYd));
       const units = arr((law["조문"] || {})["조문단위"]);
       if (!units.length) {
-        return head + (jo
+        if (joList.length < 2) return head + (jo
           ? `(이 시행일 버전에 해당 조문이 없습니다. 신설·삭제 여부는 get_law_history로 다른 시행일 버전과 대조하세요)`
           : "(조문 데이터가 없습니다)");
       }
       if (jo) {
-        const body = units.map((u) => renderJo(u)).join("\n\n");
-        return clip(head + body);
+        const rest = await Promise.all(joList.slice(1).map((j) => fetchJo(j)));
+        const blocks = [units, ...rest].map((us, i) => (us.length ? us.map((u) => renderJo(u)).join("\n\n") : `${joName(joList[i])}: (이 시행일 버전에 해당 조문이 없습니다. 신설·삭제 여부는 get_law_history로 다른 시행일 버전과 대조하세요)`));
+        return clip(head + blocks.join("\n\n"));
       }
       if (a.full) return clip(head + units.map((u) => renderJo(u)).join("\n\n"));
       // 목차 모드
@@ -436,6 +544,11 @@ const TOOLS = [
       // nw(1 연혁·2 시행예정·3 현행)를 주지 않으면 현행(·시행예정)판만 와서 '연혁' 조회가 되지 않았다 — 2026-12-02 답변 비교 31절:
       // 하도급법 연혁이 '총 2건'(법률+시행령)에 현행 1줄만 나와 최근 2년 개정을 이 도구로 볼 수 없었음. 판 목록을 모두 받도록 nw를 명시한다.
       const disp = Math.min(a.display || 20, 100);
+      // 띄어 쓰지 않은 이름('자본시장과금융투자업에관한법률')이나 약칭('자본시장법')도 그 법령 하나로 찾는다. 전에는 이름이 글자까지
+      // 같지 않으면 시행령·시행규칙 판이 섞이거나 '찾지 못했습니다'로 끝났다(2026-12-27 점검).
+      let nameNote = "";
+      const official = await officialLawName(a.query);
+      if (official && official !== a.query.trim()) { nameNote = `※ "${a.query.trim()}" → 정식 이름 "${official}"의 연혁입니다.\n`; a = Object.assign({}, a, { query: official }); }
       let data = await drf("lawSearch.do", { target: "eflaw", query: a.query, nw: "1,2,3", display: disp, sort: "efdes" });
       let root = data.LawSearch || {};
       let all = arr(root.law);
@@ -462,7 +575,8 @@ const TOOLS = [
         `${statusLabel(x["시행일자"], x["현행연혁코드"])} 시행 ${fmtDate(x["시행일자"])} | 공포 ${fmtDate(x["공포일자"])} (${x["제개정구분명"]}, 공포번호 ${x["공포번호"]}) | MST ${x["법령일련번호"]} | ${x["법령명한글"]}`
       );
       const more = Number(root.totalCnt) > all.length ? ` — 검색 전체 ${root.totalCnt}건 중 앞 ${all.length}건만 받음(display를 늘려 다시 조회)` : "";
-      return fallbackNote + `${exact.length ? `"${a.query.trim()}" ` : ""}${list.length}개 판 (조회기준일 ${fmtDate(todayKST())}, 시행일 내림차순${more})\n\n` + lines.join("\n");
+      if (!exact.length) nameNote += `※ 이름이 "${a.query.trim()}"인 법령을 찾지 못해 이름에 그 말이 든 법령들의 판을 함께 보입니다. 줄 끝의 법령 이름을 확인하세요.\n`;
+      return nameNote + fallbackNote + `${exact.length ? `"${a.query.trim()}" ` : ""}${list.length}개 판 (조회기준일 ${fmtDate(todayKST())}, 시행일 내림차순${more})\n\n` + lines.join("\n");
     },
   },
   {
@@ -484,18 +598,33 @@ const TOOLS = [
         fields: ["행정규칙명"], label: "행정규칙", listPath: (r) => r.admrul,
       });
       if (!items.length) return `"${a.query}" 행정규칙 ${a.history ? "연혁(옛 판) " : ""}검색 결과가 없습니다.`;
+      const today = todayKST();
+      const ruleState = (x, live) => {
+        // 법제처는 가장 나중에 발령된 판에 '현행'을 붙인다 — 시행일이 아직 오지 않았어도. 시행일로 다시 가린다(2026-12-27: 2027-01-01 시행
+        // 금융투자업규정이 '현행', 지금 시행 중인 판이 '연혁'으로 나왔다).
+        if (digits(x["시행일자"]) > today) return `시행 전(${fmtDate(x["시행일자"])} 시행)`;
+        if (live && x["행정규칙일련번호"] === live["행정규칙일련번호"]) return "현행(지금 시행 중)";
+        return x["현행연혁구분"] || "";
+      };
       if (a.history) {
         // 이름이 검색어와 같은 등급끼리 묶어 발령일 최신순으로(어느 판이 그 시점에 시행 중이었는지 바로 보이게)
         const ranked = items.map((x) => ({ x, r: Math.floor(nameMatchRank(x, a.query, ["행정규칙명"]) / 10) }))
           .sort((p, q) => p.r - q.r || String(p.x["행정규칙명"]).localeCompare(String(q.x["행정규칙명"])) || dateKey(q.x["발령일자"]) - dateKey(p.x["발령일자"])).map((e) => e.x);
+        const live = new Map();
+        for (const n of new Set(ranked.map((x) => x["행정규칙명"]))) {
+          const same = ranked.filter((x) => x["행정규칙명"] === n);
+          if (same.some((x) => x["현행연혁구분"] === "현행" && digits(x["시행일자"]) > today)) live.set(n, inForce(same, today));
+        }
         const cut = ranked.slice(0, Math.min(a.display || 30, 100));
         return note + `전체 판(현행·옛 판) 총 ${root.totalCnt}건 중 ${cut.length}건, 발령일 최신순\n\n` + cut.map((x) =>
-          `${x["행정규칙명"]} (${x["행정규칙종류"] || ""}) | 행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 발령 ${fmtDate(x["발령일자"])}${x["발령번호"] ? " 제" + x["발령번호"] + "호" : ""} | 시행 ${fmtDate(x["시행일자"])} | ${x["현행연혁구분"] || ""}`).join("\n");
+          `${x["행정규칙명"]} (${x["행정규칙종류"] || ""}) | 행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 발령 ${fmtDate(x["발령일자"])}${x["발령번호"] ? " 제" + x["발령번호"] + "호" : ""} | 시행 ${fmtDate(x["시행일자"])} | ${ruleState(x, live.get(x["행정규칙명"]))}`).join("\n");
       }
+      // 시행 전 판이 '현행'으로 온 규칙은 지금 시행 중인 판의 번호를 함께 준다
+      const nowRule = new Map(await Promise.all(items.filter((x) => digits(x["시행일자"]) > today).slice(0, 5).map(async (x) => [x["행정규칙일련번호"], await ruleInForce(strip(x["행정규칙명"]), today)])));
       const lines = items.map((x) =>
         `${x["행정규칙명"]} (${x["행정규칙종류"] || ""})\n` +
         `  행정규칙일련번호(본문조회용): ${x["행정규칙일련번호"]} | 행정규칙ID(본문조회에 사용 금지): ${x["행정규칙ID"] || "-"}\n` +
-        `  소관: ${x["소관부처명"]} | 발령 ${fmtDate(x["발령일자"])} | 시행 ${fmtDate(x["시행일자"])} | ${x["현행연혁구분"] || ""}`
+        `  소관: ${x["소관부처명"]} | 발령 ${fmtDate(x["발령일자"])} | 시행 ${fmtDate(x["시행일자"])} | ${ruleState(x)}` + ruleNowLine(x, nowRule.get(x["행정규칙일련번호"]))
       );
       return note + rerankNote + `총 ${root.totalCnt}건 중 ${items.length}건\n\n` + lines.join("\n\n");
     },
@@ -521,9 +650,15 @@ const TOOLS = [
       const data = await drf("lawService.do", { target: "admrul", ID: id });
       const svc = data.AdmRulService || {};
       const basic = svc["행정규칙기본정보"] || {};
+      if (!basic["행정규칙명"]) throw new Error(`행정규칙일련번호 ${id}에 해당하는 행정규칙을 찾지 못했습니다. search_admin_rule 결과의 번호를 다시 확인하세요.`);
       let out =
         `${basic["행정규칙명"] || ""} (${basic["행정규칙종류"] || ""})\n` +
-        `소관 ${basic["소관부처명"] || ""} | 발령 ${fmtDate(basic["발령일자"])} (발령번호 ${basic["발령번호"] || ""}) | 시행 ${fmtDate(basic["시행일자"])}\n\n`;
+        `소관 ${basic["소관부처명"] || ""} | 발령 ${fmtDate(basic["발령일자"])} (발령번호 ${basic["발령번호"] || ""}) | 시행 ${fmtDate(basic["시행일자"])}\n`;
+      if (digits(basic["시행일자"]) > todayKST()) {
+        const now = await ruleInForce(strip(basic["행정규칙명"]), todayKST());
+        out += `⚠ 아직 시행되지 않은 판입니다(${fmtDate(basic["시행일자"])} 시행). ` + (now ? `지금 시행 중인 판은 행정규칙일련번호 ${now["행정규칙일련번호"]}(발령 ${fmtDate(now["발령일자"])}, 시행 ${fmtDate(now["시행일자"])})이니, 오늘 적용되는 내용은 그 번호로 조회하세요.` : "지금 시행 중인 판은 search_admin_rule(history=true)로 찾으세요.") + "\n";
+      }
+      out += "\n";
       const artRoot = svc["조문"] || {};
       const arts = arr(artRoot["조문단위"] || artRoot["조"] || svc["조문내용"]);
       const rawTexts = arts.map((u) => (typeof u === "string" ? strip(u) : strip(u["조문내용"] || JSON.stringify(u))));
@@ -533,8 +668,7 @@ const TOOLS = [
       const geq = (x, y) => { for (let i = 0; i < Math.max(x.length, y.length); i++) { const a1 = x[i] || 0, b1 = y[i] || 0; if (a1 !== b1) return a1 > b1; } return false; };
       const splitArts = (t) => {
         const re = /제(\d+(?:-\d+)*)조(?:의(\d+))?\(/g;
-        const cuts = []; let prev = null, m;
-        while ((m = re.exec(t))) { const k = m[1] + (m[2] ? "의" + m[2] : ""); if (!prev || geq(numOf(k), numOf(prev))) { cuts.push(m.index); prev = k; } }
+        const cuts = pickHeads(t, re, numOf, geq);
         if (cuts.length < 2) return [t];
         const out2 = [];
         if (cuts[0] > 0) out2.push(t.slice(0, cuts[0]));
@@ -543,7 +677,9 @@ const TOOLS = [
       };
       // 조문 번호(제1조…)가 없는 지침·예규: 법제처가 줄바꿈 없이 한 덩어리로 준다 → 항목 머리(Ⅰ. / 1. / 가. / (1)) 앞에 줄을 나누고 목차를 만든다
       // (2026-12-22 — 하도급거래공정화지침 2만 7천 자에서 Ⅲ.21.마 '조사 전 자진시정' 조항을 못 봄. jo='21'에는 인용문 속 '제9조·제64조'를 조문 목록이라고 안내했다)
-      const noJo = rawTexts.length > 0 && !rawTexts.some((t) => /제\s*1\s*조(?:의\d+)?\s*\(/.test(t)) && rawTexts.join("").length > 1500;
+      // 장-조 번호('제1-1조(목적)')를 쓰는 고시(증권의 발행 및 공시 등에 관한 규정, 금융투자업규정 등)도 조문이 있는 규칙이다 — 2026-12-22~27에는
+      // '제1조('만 찾아 이런 고시를 '조문 번호가 없는 지침'으로 보고 jo='제5-18조'를 거절했다.
+      const noJo = rawTexts.length > 0 && !rawTexts.some((t) => /제\s*1\s*(?:-\s*1\s*){0,2}조(?:의\d+)?\s*\(/.test(t)) && rawTexts.join("").length > 1500;
       if (noJo) for (let i = 0; i < rawTexts.length; i++) rawTexts[i] = breakItems(rawTexts[i]);
       const texts = noJo ? rawTexts.flatMap((t) => t.split("\n")).filter((t) => t.trim()) : rawTexts.flatMap(splitArts);
       const sections = noJo ? itemSections(texts) : [];
@@ -753,7 +889,7 @@ const TOOLS = [
       const lines = shown.map((x) =>
         `${courtOf(x) || "(법원명 미표기)"} ${fmtDate(x["선고일자"])} ${x["선고"] || ""} ${x["사건번호"]} (${x["사건종류명"] || ""}${x["판결유형"] ? `, ${x["판결유형"]}` : ""})\n` +
         `  사건명: ${x["사건명"]}\n` +
-        `  판례일련번호(본문조회용): ${x["판례일련번호"]} | 출처: ${x["데이터출처명"] || "-"}`
+        `  판례일련번호(본문조회용): ${x["판례일련번호"]} | 출처: ${x["데이터출처명"] || "-"}${/국세법령/.test(x["데이터출처명"] || "") ? " (법제처가 본문을 제공하지 않음 — get_precedent로 열리지 않음)" : ""}`
       );
       return note + filterNote + dupNote +
         `총 ${root.totalCnt || fetched}건 중 ${shown.length}건 (법원 위계 → 선고일 최신 순)\n\n` + lines.join("\n\n");
@@ -770,6 +906,8 @@ const TOOLS = [
     handler: async (a) => {
       const data = await drf("lawService.do", { target: "prec", ID: String(a.id).trim() });
       const s = data.PrecService || {};
+      if (!["판시사항", "판결요지", "판례내용"].some((k) => strip(s[k]).trim())) return noBodyText("판례", a.id, data, "search_precedent",
+        "국세법령정보시스템 출처 판례(사건번호가 '대법원-2024-다-233854' 꼴)는 법제처가 목록만 주고 본문을 주지 않습니다. 본문은 국세법령정보시스템(taxlaw.nts.go.kr)이나 대법원 종합법률정보에서 사건번호로 찾고, 찾지 못하면 '본문 미확인'으로 적으세요. ");
       let out =
         `${s["법원명"] || ""} ${fmtDate(s["선고일자"])} 선고 ${s["사건번호"] || ""} ${s["사건명"] || ""}\n\n` +
         `■ 판시사항\n${strip(s["판시사항"]) || "(없음)"}\n\n` +
@@ -787,14 +925,15 @@ const TOOLS = [
       type: "object",
       properties: {
         query: { type: "string", description: "검색어" },
+        search: SEARCH_ARG,
         display: { type: "integer", description: "결과 수 (기본 10)" },
       },
       required: ["query"],
     },
     handler: async (a) => {
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note } = await searchWithRelax("expc", a.query, { display: 100 }, (r) => r.expc);
-      if (!raw.length) return `"${a.query}" 법령해석례 검색 결과가 없습니다.`;
+      const { items: raw, root, note, tried } = await searchTitleThenBody("expc", a.query, a.search, (r) => r.expc);
+      if (!raw.length) return noneText(a.query, "법령해석례", tried);
       // 안건명은 "OO시 - 「법률」 제N조(질의요지) 관련" 형식이라 완전일치가 무의미 —
       // 검색어 토큰 커버리지 → 회신일 최신 순으로 정렬한다.
       const items = raw
@@ -819,8 +958,9 @@ const TOOLS = [
     handler: async (a) => {
       const data = await drf("lawService.do", { target: "expc", ID: String(a.id).trim() });
       const s = data.ExpcService || {};
+      if (!["질의요지", "회답", "이유"].some((k) => strip(s[k]).trim())) return noBodyText("법령해석례", a.id, data, "search_interpretation");
       return clip(
-        `${s["안건명"] || ""}\n안건번호 ${s["안건번호"] || "-"} | 해석기관 ${s["해석기관명"] || s["해석기관코드"] || "-"} | 회신 ${fmtDate(s["회신일자"])}\n\n` +
+        `${s["안건명"] || ""}\n안건번호 ${s["안건번호"] || "-"} | 해석기관 ${s["해석기관명"] || s["해석기관코드"] || "-"} | 회신 ${fmtDate(s["회신일자"] || s["해석일자"])}\n\n` +
         `■ 질의요지\n${strip(s["질의요지"]) || "(없음)"}\n\n■ 회답\n${strip(s["회답"]) || "(없음)"}\n\n■ 이유\n${strip(s["이유"]) || "(없음)"}`
       );
     },
@@ -935,14 +1075,15 @@ const TOOLS = [
       type: "object",
       properties: {
         query: { type: "string", description: "검색어" },
+        search: SEARCH_ARG,
         display: { type: "integer", description: "결과 수 (기본 10)" },
       },
       required: ["query"],
     },
     handler: async (a) => {
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note } = await searchWithRelax("detc", a.query, { display: 100 }, (r) => r.Detc || r.detc);
-      if (!raw.length) return `"${a.query}" 헌재결정례 검색 결과가 없습니다.`;
+      const { items: raw, root, note, tried } = await searchTitleThenBody("detc", a.query, a.search, (r) => r.Detc || r.detc);
+      if (!raw.length) return noneText(a.query, "헌재결정례", tried);
       const items = raw
         .map((x, i) => ({ x, i, c: tokenCoverage(x["사건명"], a.query), d: dateKey(x["종국일자"]) }))
         .sort((p, q) => q.c - p.c || q.d - p.d || p.i - q.i)
@@ -962,6 +1103,7 @@ const TOOLS = [
       properties: {
         source: { type: "string", enum: ["admin_appeal", "ftc", "privacy", "labor", "acrc", "env", "kcc", "employment_insurance", "industrial_accident", "land"], description: "위원회 구분" },
         query: { type: "string", description: "검색어 (2~3단어 권장)" },
+        search: SEARCH_ARG,
         display: { type: "integer", description: "결과 수 (기본 10)" },
       },
       required: ["source", "query"],
@@ -970,11 +1112,11 @@ const TOOLS = [
       const target = COMMITTEE[a.source];
       if (!target) throw new Error(`알 수 없는 source: ${a.source}`);
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note } = await searchWithRelax(target, a.query, { display: 100 }, (r) => {
+      const { items: raw, root, note, tried } = await searchTitleThenBody(target, a.query, a.search, (r) => {
         for (const k of Object.keys(r)) if (Array.isArray(r[k]) || (r[k] && typeof r[k] === "object" && r[k]["사건번호"])) return r[k];
         return r[target] || r[target.toLowerCase()] || r[cap(target)];
       });
-      if (!raw.length) return `"${a.query}" ${a.source} 결정례 검색 결과가 없습니다.`;
+      if (!raw.length) return noneText(a.query, `${a.source} 결정례`, tried);
       const dateOf = (x) => x["의결일자"] || x["결정일자"] || x["재결일자"] || x["처분일자"] || "";
       const titleOf = (x) => x["사건명"] || x["안건명"] || x["제목"] || "";
       // 안건명이 "OO의 OO 위반행위에 대한 건" 형식이라 완전일치가 무의미하고,
@@ -1022,7 +1164,8 @@ const TOOLS = [
         const s = strip(v).trim();
         if (s) parts.push(`■ ${k}\n${s}`);
       }
-      const full = parts.join("\n\n") || "(본문 데이터가 없습니다)";
+      if (!parts.length) return noBodyText("결정문", a.id, data, `search_committee_decision(source='${a.source}')`);
+      const full = parts.join("\n\n");
       const at = Math.max(0, Math.floor(Number(a.start) || 0)), end = Math.min(full.length, at + MAX_OUT - 500);
       if (!at && end >= full.length) return withImgNote(full);
       return withImgNote((at ? `[${at}자부터]\n` : "") + full.slice(at, end)) + (end < full.length ? `\n\n…(전체 ${full.length}자 중 ${end}자까지. 이어 읽으려면 start=${end})` : "");
@@ -1057,7 +1200,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "검색어 (예: 이중과세 미국)" },
+        query: { type: "string", description: "조약 이름에 들어가는 말 — 나라는 정식 표기로(미국 → 미합중국, 중국 → 중화인민공화국). 예: 미합중국 이중과세" },
         display: { type: "integer", description: "결과 수 (기본 10)" },
       },
       required: ["query"],
@@ -1067,7 +1210,7 @@ const TOOLS = [
         target: "trty", query: a.query, display: a.display,
         fields: ["조약명", "조약명한글"], label: "조약", listPath: (r) => r.Trty || r.trty,
       });
-      if (!items.length) return `"${a.query}" 조약 검색 결과가 없습니다.`;
+      if (!items.length) return `"${a.query}" 조약 검색 결과가 없습니다(조약 이름만 찾습니다). 나라 이름을 정식 표기로 바꿔 보세요(미국 → 미합중국, 중국 → 중화인민공화국, 영국 → 영국·그레이트브리튼).`;
       const lines = items.map((x) =>
         `${x["조약명"] || x["조약명한글"] || ""}\n  조약번호 ${x["조약번호"] || "-"} | 발효 ${fmtDate(x["발효일자"])} | 조약일련번호 ${x["조약일련번호"] || "-"}`
       );
@@ -1124,11 +1267,24 @@ const TOOLS = [
  *
  * ID 경로는 eflaw가 바로 현행을 준다. eflaw가 실패하면 law 본문으로 폴백하고 응답 머리에 표기한다.
  */
-async function lawVersions(lawName) {
-  if (!lawName) return [];
+/**
+ * 그 법령의 판 목록. 법령ID(LID)로 받아 이 법령 판만 센다.
+ * 전에는 이름으로 100건만 받아 시행령·시행규칙 판이 섞이면서 오래된 판이 목록 밖으로 밀렸고, 못 찾은 판은 시행일만 보고 [현행]으로
+ * 표시했다(2026-12-27 점검: 조세특례제한법 2018·2020년 판이 [현행]). MST가 첫 쪽에 없으면 나머지 쪽까지 받는다.
+ */
+async function lawVersions(lawId, lawName, mst) {
+  const page = async (q, n) => { const d = await drf("lawSearch.do", { target: "eflaw", ...q, nw: "1,2,3", display: 100, page: n, sort: "efdes" }); return d.LawSearch || {}; };
   try {
-    const data = await drf("lawSearch.do", { target: "eflaw", query: lawName, display: 100, sort: "efdes" });
-    return arr((data.LawSearch || {}).law).filter((x) => x["법령명한글"] === lawName);
+    const q = lawId ? { LID: String(lawId) } : { query: lawName };
+    const mine = (r) => arr(r.law).filter((x) => (lawId ? String(x["법령ID"]) === String(lawId) : x["법령명한글"] === lawName));
+    const first = await page(q, 1);
+    let list = mine(first);
+    const pages = Math.min(Math.ceil((Number(first.totalCnt) || 0) / 100), 8);
+    if (pages > 1 && !list.some((x) => String(x["법령일련번호"]) === String(mst))) {
+      const more = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => page(q, i + 2).catch(() => ({}))));
+      list = list.concat(...more.map(mine));
+    }
+    return list;
   } catch (_) {
     return [];
   }
@@ -1147,18 +1303,21 @@ function pickVersion(list, mst) {
 
 async function resolveLawText({ mst, lawId, jo }) {
   const joParam = jo ? { JO: jo } : {};
+  // 같은 판에서 조문을 더 받는 함수(여러 조문 조회용)
+  const more = (params) => async (j) => arr((((await drf("lawService.do", { ...params, JO: j }))["법령"] || {})["조문"] || {})["조문단위"]);
   if (!mst) {
     try {
       const d = await drf("lawService.do", { target: "eflaw", ID: lawId, ...joParam });
-      if (d && d["법령"]) return { law: d["법령"], source: "eflaw" };
+      if (d && d["법령"]) return { law: d["법령"], source: "eflaw", fetchJo: more({ target: "eflaw", ID: lawId }) };
     } catch (_) { /* 폴백 */ }
     const d = await drf("lawService.do", { target: "law", ID: lawId, ...joParam });
-    return { law: d["법령"] || {}, source: "law" };
+    return { law: d["법령"] || {}, source: "law", fetchJo: more({ target: "law", ID: lawId }) };
   }
   const first = await drf("lawService.do", { target: "law", MST: mst, ...joParam });
   const law0 = first["법령"] || {};
   const basic0 = law0["기본정보"] || {};
-  const list = await lawVersions(basic0["법령명_한글"]);
+  if (!basic0["법령명_한글"]) return { law: law0, source: "law" };
+  const list = await lawVersions(basic0["법령ID"], basic0["법령명_한글"], mst);
   const v = pickVersion(list, mst);
   const efYd = String((v && v["시행일자"]) || basic0["시행일자"] || "").replace(/[^0-9]/g, "");
   let label, note;
@@ -1170,14 +1329,21 @@ async function resolveLawText({ mst, lawId, jo }) {
         ? `⚠ 이 버전은 연혁(과거) 버전입니다. 현행은 MST ${cur["법령일련번호"]}(공포 ${fmtDate(cur["공포일자"])} / 시행 ${fmtDate(cur["시행일자"])})입니다.`
         : "⚠ 이 버전은 연혁(과거) 버전입니다.";
     }
+  } else if (efYd <= todayKST()) {
+    // 판 목록에서 확인하지 못했으면 [현행]이라고 하지 않는다
+    const cur = list.find((x) => x["현행연혁코드"] === "현행");
+    label = cur ? "[연혁]" : "[현행 여부 미확인]";
+    note = cur
+      ? `⚠ 이 버전은 연혁(과거) 버전입니다. 현행은 MST ${cur["법령일련번호"]}(공포 ${fmtDate(cur["공포일자"])} / 시행 ${fmtDate(cur["시행일자"])})입니다.`
+      : "⚠ 이 버전이 지금 시행 중인지 확인하지 못했습니다. search_law의 [현행] MST와 같은지 확인하세요.";
   }
   if (efYd.length === 8) {
     try {
       const d = await drf("lawService.do", { target: "eflaw", MST: mst, efYd, ...joParam });
-      if (d && d["법령"]) return { law: d["법령"], source: "eflaw", label, note };
+      if (d && d["법령"]) return { law: d["법령"], source: "eflaw", label, note, fetchJo: more({ target: "eflaw", MST: mst, efYd }) };
     } catch (_) { /* 폴백 */ }
   }
-  return { law: law0, source: "law", label, note };
+  return { law: law0, source: "law", label, note, fetchJo: more({ target: "law", MST: mst }) };
 }
 
 /**
@@ -1250,7 +1416,7 @@ function renderJo(u) {
 
 // ---------------------------------------------------------------- MCP protocol
 
-const SERVER_INFO = { name: "korean-law-mcp", version: "1.0.0" };
+const SERVER_INFO = { name: "korean-law-mcp", version: "1.1.0" };
 
 // ── MCP 프로토콜 버전 협상 ──────────────────────────────────────────────────
 // 규격 근거 두 가지.

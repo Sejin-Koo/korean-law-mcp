@@ -214,7 +214,12 @@ async function searchWithRelax(target, query, extra, listPath) {
  * 제목(안건명·사건명·조약명) 검색이 0건이면 본문 검색(search=2)까지 해 본 뒤에 '없음'으로 답한다.
  * 전에는 제목만 찾고 '검색 결과가 없습니다'로 끝내, 본문에 그 말이 있는 해석례도 없는 것으로 읽혔다(2026-12-27 점검).
  * 순서: 제목 → 본문 → (앞 두 낱말로 줄여) 제목 → 본문. search를 직접 주면 그 방식만.
+ * 제목에서 몇 건만 걸리면(10건 미만) 본문에서만 나온 것도 뒤에 붙인다 — 법제처 제목 검색은 낱말이 흩어져 있어도 걸려,
+ * 공정위 '부당한 특약'이 '특약점 … 부당한 공동행위' 1건에 막혀 본문의 결정례가 통째로 안 보였다.
  */
+const TITLE_FEW = 10;
+const serialOf = (x) => { const k = Object.keys(x).find((n) => n.endsWith("일련번호")); return k ? String(x[k]) : JSON.stringify(x); };
+const bodyLast = (p, q) => (p.x.__body ? 1 : 0) - (q.x.__body ? 1 : 0);
 async function searchTitleThenBody(target, query, search, listPath) {
   const once = async (q, mode) => {
     const data = await drf("lawSearch.do", { target, query: q, search: mode, display: 100 });
@@ -231,11 +236,25 @@ async function searchTitleThenBody(target, query, search, listPath) {
     const notes = [];
     if (q !== query) notes.push(`원 검색어 "${query}" 0건 → "${q}"로 줄여 다시 찾음`);
     if (mode === 2 && !search) notes.push("제목에는 없어 본문 검색으로 찾은 결과 — 본문에 낱말이 들어 있을 뿐인 것이 섞이므로 본문을 열어 확인하고 고르세요");
-    return { ...last, note: notes.length ? `※ ${notes.join(" / ")}\n\n` : "", tried: modes };
+    let items = last.items, total = `총 ${last.root.totalCnt || items.length}건`;
+    if (mode === 1 && !search && items.length < TITLE_FEW) {
+      const body = await once(q, 2).catch(() => null);
+      if (!body) notes.push("제목에서 찾은 것만 보임 — 본문 검색은 응답을 받지 못했으니 search=2로 다시 부르세요");
+      else {
+        const seen = new Set(items.map(serialOf));
+        const only = body.items.filter((x) => !seen.has(serialOf(x))).map((x) => ({ ...x, __body: true }));
+        if (only.length) {
+          total = `제목 ${items.length}건 + 본문 검색 총 ${body.root.totalCnt || body.items.length}건`;
+          notes.push("제목에서 찾은 것이 적어 본문에서만 찾은 것([본문])을 뒤에 붙임 — 낱말이 들어 있을 뿐인 것이 섞이므로 본문을 열어 확인하고 고르세요");
+          items = [...items, ...only];
+        }
+      }
+    }
+    return { root: last.root, items, total, note: notes.length ? `※ ${notes.join(" / ")}\n\n` : "", tried: modes };
   }
-  return { ...last, note: "", tried: modes };
+  return { ...last, total: "총 0건", note: "", tried: modes };
 }
-const SEARCH_ARG = { type: "integer", description: "1=제목만, 2=본문만. 생략하면 제목에서 찾고 0건일 때 본문까지 찾는다" };
+const SEARCH_ARG = { type: "integer", description: "1=제목만, 2=본문만. 생략하면 제목에서 찾고, 제목에서 적게 나오면(10건 미만) 본문에서 찾은 것을 [본문] 표시로 뒤에 붙인다" };
 const noneText = (q, what, tried) => `"${q}" ${what} 검색 결과가 없습니다(${tried.map((m) => (m === 2 ? "본문" : "제목")).join("·")} 검색 0건). 낱말을 바꿔 한 번 더 찾아보세요 — 0건이 곧 '없음'은 아닙니다.`;
 
 /**
@@ -932,19 +951,19 @@ const TOOLS = [
     },
     handler: async (a) => {
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note, tried } = await searchTitleThenBody("expc", a.query, a.search, (r) => r.expc);
+      const { items: raw, total, note, tried } = await searchTitleThenBody("expc", a.query, a.search, (r) => r.expc);
       if (!raw.length) return noneText(a.query, "법령해석례", tried);
       // 안건명은 "OO시 - 「법률」 제N조(질의요지) 관련" 형식이라 완전일치가 무의미 —
       // 검색어 토큰 커버리지 → 회신일 최신 순으로 정렬한다.
       const items = raw
         .map((x, i) => ({ x, i, c: tokenCoverage(x["안건명"], a.query), d: dateKey(x["회신일자"]) }))
-        .sort((p, q) => q.c - p.c || q.d - p.d || p.i - q.i)
+        .sort((p, q) => bodyLast(p, q) || q.c - p.c || q.d - p.d || p.i - q.i)
         .map((e) => e.x)
         .slice(0, want);
       const lines = items.map((x) =>
-        `${x["안건명"]}\n  안건번호 ${x["안건번호"] || "-"} | 해석기관 ${x["해석기관명"] || x["회신기관명"] || "-"} | 회신 ${fmtDate(x["회신일자"])}\n  법령해석례일련번호(본문조회용): ${x["법령해석례일련번호"]}`
+        `${x.__body ? "[본문] " : ""}${x["안건명"]}\n  안건번호 ${x["안건번호"] || "-"} | 해석기관 ${x["해석기관명"] || x["회신기관명"] || "-"} | 회신 ${fmtDate(x["회신일자"])}\n  법령해석례일련번호(본문조회용): ${x["법령해석례일련번호"]}`
       );
-      return note + `총 ${root.totalCnt}건 중 ${items.length}건 (검색어 적합도 → 회신일 최신 순)\n\n` + lines.join("\n\n");
+      return note + `${total} 중 ${items.length}건 (검색어 적합도 → 회신일 최신 순)\n\n` + lines.join("\n\n");
     },
   },
   {
@@ -1082,17 +1101,17 @@ const TOOLS = [
     },
     handler: async (a) => {
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note, tried } = await searchTitleThenBody("detc", a.query, a.search, (r) => r.Detc || r.detc);
+      const { items: raw, total, note, tried } = await searchTitleThenBody("detc", a.query, a.search, (r) => r.Detc || r.detc);
       if (!raw.length) return noneText(a.query, "헌재결정례", tried);
       const items = raw
         .map((x, i) => ({ x, i, c: tokenCoverage(x["사건명"], a.query), d: dateKey(x["종국일자"]) }))
-        .sort((p, q) => q.c - p.c || q.d - p.d || p.i - q.i)
+        .sort((p, q) => bodyLast(p, q) || q.c - p.c || q.d - p.d || p.i - q.i)
         .map((e) => e.x)
         .slice(0, want);
       const lines = items.map((x) =>
-        `${x["사건명"] || ""}\n  ${x["사건번호"] || ""} | 종국일자 ${fmtDate(x["종국일자"])} | 헌재결정례일련번호: ${x["헌재결정례일련번호"] || x["헌재결정례ID"] || "-"}`
+        `${x.__body ? "[본문] " : ""}${x["사건명"] || ""}\n  ${x["사건번호"] || ""} | 종국일자 ${fmtDate(x["종국일자"])} | 헌재결정례일련번호: ${x["헌재결정례일련번호"] || x["헌재결정례ID"] || "-"}`
       );
-      return note + `총 ${root.totalCnt}건 중 ${items.length}건 (검색어 적합도 → 종국일 최신 순)\n\n` + lines.join("\n\n");
+      return note + `${total} 중 ${items.length}건 (검색어 적합도 → 종국일 최신 순)\n\n` + lines.join("\n\n");
     },
   },
   {
@@ -1112,7 +1131,7 @@ const TOOLS = [
       const target = COMMITTEE[a.source];
       if (!target) throw new Error(`알 수 없는 source: ${a.source}`);
       const want = Math.min(a.display || 10, 100);
-      const { items: raw, root, note, tried } = await searchTitleThenBody(target, a.query, a.search, (r) => {
+      const { items: raw, total, note, tried } = await searchTitleThenBody(target, a.query, a.search, (r) => {
         for (const k of Object.keys(r)) if (Array.isArray(r[k]) || (r[k] && typeof r[k] === "object" && r[k]["사건번호"])) return r[k];
         return r[target] || r[target.toLowerCase()] || r[cap(target)];
       });
@@ -1123,14 +1142,14 @@ const TOOLS = [
       // 법제처 기본 정렬이 안건명 가나다순이라 최신 결정례가 뒤로 밀린다 → 일자 최신 우선.
       const items = raw
         .map((x, i) => ({ x, i, d: dateKey(dateOf(x)), p: /전\s*원/.test(String(x["회의종류"] || "")) ? 0 : 1 }))
-        .sort((m, n) => n.d - m.d || m.p - n.p || m.i - n.i)
+        .sort((m, n) => bodyLast(m, n) || n.d - m.d || m.p - n.p || m.i - n.i)
         .map((e) => e.x)
         .slice(0, want);
       const lines = items.map((x) => {
         const serialKey = Object.keys(x).find((k) => k.endsWith("일련번호"));
-        return `${titleOf(x)}\n  사건번호 ${x["사건번호"] || "-"} | ${x["재결청"] || x["회의종류"] || x["기관명"] || ""} | 일자 ${fmtDate(dateOf(x))}\n  일련번호(본문조회용): ${serialKey ? x[serialKey] : "-"}`;
+        return `${x.__body ? "[본문] " : ""}${titleOf(x)}\n  사건번호 ${x["사건번호"] || "-"} | ${x["재결청"] || x["회의종류"] || x["기관명"] || ""} | 일자 ${fmtDate(dateOf(x))}\n  일련번호(본문조회용): ${serialKey ? x[serialKey] : "-"}`;
       });
-      return note + `총 ${root.totalCnt || raw.length}건 중 ${items.length}건 (일자 최신 순)\n\n` + lines.join("\n\n");
+      return note + `${total} 중 ${items.length}건 (일자 최신 순)\n\n` + lines.join("\n\n");
     },
   },
   {
@@ -1416,7 +1435,7 @@ function renderJo(u) {
 
 // ---------------------------------------------------------------- MCP protocol
 
-const SERVER_INFO = { name: "korean-law-mcp", version: "1.1.0" };
+const SERVER_INFO = { name: "korean-law-mcp", version: "1.1.1" };
 
 // ── MCP 프로토콜 버전 협상 ──────────────────────────────────────────────────
 // 규격 근거 두 가지.

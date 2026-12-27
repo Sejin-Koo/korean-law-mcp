@@ -17,6 +17,7 @@ globalThis.fetch = async (u) => {
     if (t === "eflaw") { if (lidBroken) return new Response("<html>"); const all = g("LID") === "001" || g("query") === V[0].법령명한글 ? V : []; const n = Number(g("display")), p = Number(g("page") || 1); b = { LawSearch: { totalCnt: String(all.length), law: all.slice((p - 1) * n, p * n) } }; }
     else if (t === "law") { const names = ["나상법", "다상법", "라상법", "마상법", "상법", "상법 시행령", "바상법"]; b = { LawSearch: g("query") === "상법" ? { totalCnt: "7", law: names.map((x, i) => ({ 법령명한글: x, 법령일련번호: String(i), 시행일자: day(-9), 현행연혁코드: "현행" })) } : { totalCnt: "1", law: V[0] } }; }
     else if (t === "admrul") b = { AdmRulSearch: { totalCnt: "3", admrul: g("nw") === "2" ? RULES : [RULES[0]] } };
+    else if (t === "expc" && g("query") === "제목하나") { const A = { 안건명: "제목은 걸렸지만 다른 안건", 법령해석례일련번호: "8", 회신일자: "20260101" }, B = { 안건명: "본문에 있는 안건", 법령해석례일련번호: "9", 회신일자: "20250101" }; b = { Expc: g("search") === "2" ? { totalCnt: "2", expc: [A, B] } : { totalCnt: "1", expc: A } }; }
     else if (t === "expc") b = { Expc: g("search") === "2" && g("query") === "본문낱말" ? { totalCnt: "1", expc: { 안건명: "어떤 안건", 법령해석례일련번호: "7", 회신일자: "20240709" } } : { totalCnt: "0" } };
   } else if (t === "law" || t === "eflaw") {
     const v = V.find((x) => x.법령일련번호 === g("MST")) || (g("ID") === "001" ? V[0] : null);
@@ -54,6 +55,8 @@ r = await call("get_admin_rule", { id: "2100000000000", jo: "2" }); ok(/2\. 범�
 r = await call("get_admin_rule", { id: "9999999999999" }); ok(/찾지 못했습니다/.test(r), "없는 행정규칙 번호", r);
 r = await call("get_precedent", { id: "1" }); ok(/^\[본문 없음\]/.test(r) && /국세법령정보시스템/.test(r) && !/판시사항\n\(없음\)/.test(r), "본문 없는 판례", r);
 r = await call("search_interpretation", { query: "본문낱말" }); ok(/본문 검색으로 찾은/.test(r) && /어떤 안건/.test(r), "해석례 본문까지 검색", r);
+r = await call("search_interpretation", { query: "제목하나" }); ok(/제목 1건 \+ 본문 검색 총 2건 중 2건/.test(r) && /\n제목은 걸렸지만[\s\S]*\[본문\] 본문에 있는 안건/.test(r) && r.match(/일련번호\(본문조회용\)/g).length === 2, "제목에 한 건만 걸려도 본문 결과를 붙임", r);
+r = await call("search_interpretation", { query: "제목하나", search: 1 }); ok(!/본문에 있는 안건/.test(r), "search=1이면 제목만", r);
 r = await call("search_interpretation", { query: "없는말" }); ok(/제목·본문 검색 0건/.test(r), "해석례 0건 안내", r);
 r = await call("get_interpretation", { id: "7" }); ok(/회신 2024\.07\.09/.test(r), "해석례 회신일", r);
 r = await call("get_interpretation", { id: "8" }); ok(/^\[본문 없음\]/.test(r), "없는 해석례", r);

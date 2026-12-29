@@ -166,6 +166,20 @@ function parseJoList(jo) {
   if (out.length > 20) throw new Error(`한 번에 조문 20개까지입니다(요청 ${out.length}개). 나눠서 부르세요.`);
   return out;
 }
+/**
+ * jo 하나에 조문·부칙·별표를 섞어 적은 것("제374조, 제393조, 부칙")을 종류별로 나눈다. 섞이지 않았으면 null.
+ * 조문끼리는 한 묶음, 부칙·별표는 하나씩. 전에는 조문이 앞이면 형식 오류, 별표가 앞이면 뒤의 조문을 말없이 빼고,
+ * 부칙이 앞이면 뒤 조문의 숫자를 공포번호에 이어 붙였다(2026-12-29).
+ */
+function splitMixedJo(jo) {
+  const parts = String(jo ?? "").split(/[,，、;]|\s및\s|\s와\s|\s과\s/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const special = (x) => /^\[?\s*(부칙|별표|별지|서식)/.test(x);
+  if (!parts.some(special)) return null;
+  if (parts.length > 20) throw new Error(`한 번에 20개까지입니다(요청 ${parts.length}개). 나눠서 부르세요.`);
+  const jos = parts.filter((x) => !special(x));
+  return [...(jos.length ? [jos.join(", ")] : []), ...parts.filter(special)];
+}
 const joName = (jo6) => `제${Number(jo6.slice(0, 4))}조${Number(jo6.slice(4)) ? `의${Number(jo6.slice(4))}` : ""}`;
 
 /**
@@ -493,12 +507,20 @@ const TOOLS = [
       properties: {
         mst: { type: "string", description: "법령일련번호(MST) — search_law 결과의 MST. 특정 시점 버전을 가리킴(권장)" },
         law_id: { type: "string", description: "법령ID — MST가 없을 때 사용(항상 현행 기준)" },
-        jo: { type: "string", description: "조번호 (예: '제38조', '38', '10의2'). 여러 조문은 쉼표로('제360조의2, 제360조의3'). 장·절 번호는 받지 않는다. 생략 시 조문 목차 반환. '부칙'이면 최근 부칙 3건 본문과 전체 부칙 목록, '부칙 21448'(공포번호)·'부칙 2026.3.6'(공포일)이면 그 부칙만(경과조치·시행일 단서 확인용)" },
+        jo: { type: "string", description: "조번호 (예: '제38조', '38', '10의2'). 여러 조문은 쉼표로('제360조의2, 제360조의3'), 부칙·별표도 함께 적을 수 있다('제374조, 부칙'). 장·절 번호는 받지 않는다. 생략 시 조문 목차 반환. '부칙'이면 최근 부칙 3건 본문과 전체 부칙 목록, '부칙 21448'(공포번호)·'부칙 2026.3.6'(공포일)이면 그 부칙만(경과조치·시행일 단서 확인용)" },
         full: { type: "boolean", description: "true면 jo 없이도 전체 조문 본문 반환(응답이 매우 클 수 있음)" },
       },
     },
-    handler: async (a) => {
+    handler: async function lawTextHandler(a) {
       if (!a.mst && !a.law_id) throw new Error("mst 또는 law_id 중 하나는 필수입니다. search_law로 먼저 MST를 확인하세요.");
+      // 부칙 목록의 표기('부칙 <제21448호, 2026.3.6>')를 그대로 옮겨 적으면 쉼표에서 나뉘지 않게 공포번호만 남긴다
+      if (a.jo) a = Object.assign({}, a, { jo: String(a.jo).replace(/[<〈(]\s*제?\s*(\d+)\s*호\s*,[^>〉)]*[>〉)]/g, "$1") });
+      const mixed = splitMixedJo(a.jo);
+      if (mixed) {
+        const outs = [];
+        for (const j of mixed) outs.push(`[${j}]\n` + await lawTextHandler(Object.assign({}, a, { jo: j })));
+        return clip(outs.join("\n\n────────\n\n"));
+      }
       const addenda = parseAddendaQuery(a.jo);
       const annexQ = addenda ? null : String(a.jo ?? "").trim().match(/^\[?\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?\s*호?\s*(?:의\s*(\d+))?/);
       const joList = addenda || annexQ ? [] : parseJoList(a.jo);

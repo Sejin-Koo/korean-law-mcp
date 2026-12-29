@@ -22,7 +22,7 @@ globalThis.fetch = async (u) => {
   } else if (t === "law" || t === "eflaw") {
     const v = V.find((x) => x.법령일련번호 === g("MST")) || (g("ID") === "001" ? V[0] : null);
     if (!v) b = { Law: "일치하는 법령이 없습니다." };
-    else { const J = g("JO"); const us = [jo(2, 0, "정의"), jo(360, 2, "교환"), jo(360, 3, "이전")].filter((x) => !J || J === String(x.조문번호).padStart(4, "0") + String(x.조문가지번호 || 0).padStart(2, "0")); b = { 법령: { 기본정보: { 법령명_한글: v.법령명한글, 법령ID: "001", 시행일자: v.시행일자, 공포일자: v.공포일자 }, 조문: { 조문단위: us } } }; }
+    else { const J = g("JO"); const us = [jo(2, 0, "정의"), jo(360, 2, "교환"), jo(360, 3, "이전")].filter((x) => !J || J === String(x.조문번호).padStart(4, "0") + String(x.조문가지번호 || 0).padStart(2, "0")); b = { 법령: { 기본정보: { 법령명_한글: v.법령명한글, 법령ID: "001", 시행일자: v.시행일자, 공포일자: v.공포일자 }, 조문: { 조문단위: us }, 부칙: { 부칙단위: [{ 부칙공포일자: "20260306", 부칙공포번호: "21448", 부칙내용: "부칙본문갑" }, { 부칙공포일자: "20250101", 부칙공포번호: "20000", 부칙내용: "부칙본문을" }] } } }; }
   } else if (t === "admrul") { const r = RULES.find((x) => x.행정규칙일련번호 === g("ID")); b = r ? { AdmRulService: { 행정규칙기본정보: r, 조문내용: [r === RULES[2] ? GUIDE : RULE] } } : { Law: "일치하는 행정규칙이 없습니다." }; }
   else if (t === "prec") b = { Law: "일치하는 판례가 없습니다.  판례명을 확인하여 주십시오." };
   else if (t === "expc") b = g("ID") === "7" ? { ExpcService: { 안건명: "어떤 안건", 질의요지: "질의", 회답: "회답", 해석일자: "20240709" } } : { Law: "없음" };
@@ -40,6 +40,10 @@ r = await call("get_law_text", { mst: "1000", jo: "2" }); ok(/\[현행\]/.test(r
 lidBroken = true; r = await call("get_law_text", { mst: "1149", jo: "2" }); ok(/현행 여부 미확인/.test(r) && !/\[현행\]\n/.test(r), "판 목록을 못 받으면 현행이라고 하지 않음", r); lidBroken = false;
 r = await call("get_law_text", { mst: "1000", jo: "제360조의2, 제360조의3" }); ok(/내용360-2/.test(r) && /내용360-3/.test(r), "여러 조문", r);
 r = await call("get_law_text", { mst: "1000", jo: "제360조의2 및 제999조" }); ok(/내용360-2/.test(r) && /제999조: \(이 시행일/.test(r), "여러 조문 중 없는 조문 표시", r);
+r = await call("get_law_text", { mst: "1000", jo: "제2조, 제360조의3, 부칙" }); ok(/내용2-0/.test(r) && /내용360-3/.test(r) && /부칙본문갑/.test(r), "조문과 부칙을 함께", r);
+r = await call("get_law_text", { mst: "1000", jo: "부칙 21448, 제2조" }); ok(/내용2-0/.test(r) && /부칙본문갑/.test(r) && !/부칙본문을/.test(r), "부칙이 앞이어도 뒤 조문을 빼지 않음", r);
+r = await call("get_law_text", { mst: "1000", jo: "별표 2, 제2조" }); ok(/내용2-0/.test(r) && /별표/.test(r), "별표가 앞이어도 뒤 조문을 빼지 않음", r);
+r = await call("get_law_text", { mst: "1000", jo: "부칙 <제21448호, 2026.03.06>" }); ok(/부칙본문갑/.test(r) && !/부칙본문을/.test(r), "부칙 목록 표기를 그대로 적어도 그 부칙", r);
 r = await call("get_law_text", { mst: "1000", jo: "제2장" }); ok(/조문 번호가 아닙니다/.test(r) && !/내용2/.test(r), "장 번호로 조문을 주지 않음", r);
 r = await call("get_law_text", { mst: "1000", jo: "제2조제1항" }); ok(/내용2-0/.test(r), "조·항을 함께 적으면 그 조문", r);
 r = await call("get_law_text", { mst: "1000", jo: "제2조~제5조" }); ok(/범위/.test(r), "범위는 나눠 적으라고 안내", r);
